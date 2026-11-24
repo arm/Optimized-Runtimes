@@ -3,17 +3,9 @@
  * private. CTest verifies the resulting dynamic symbol table. */
 {
   global:
-    y26_native_create;
-    y26_native_preprocess_image_no_resize;
-    y26_native_execute;
-    y26_native_destroy;
-    y26_native_calls;
-    y26_native_graphs;
-    y26_native_resolution;
-    y26_native_class_count;
-    y26_native_input_bytes;
-    y26_native_output_bytes;
+    arm_yolo26n_get_api;
     y26_native_arena_bytes;
+    y26_native_preprocess_image_no_resize;
   local:
     *;
 };

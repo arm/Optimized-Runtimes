@@ -123,7 +123,7 @@ jobs:
           (cd "$packages" && sha256sum --check "$development.sha256")
 
           tar --list --gzip --file "$packages/$runtime" > build/release/runtime-files.txt
-          grep --fixed-strings --line-regexp "lib/libarm-yolo26n.so.0" \
+          grep --fixed-strings --line-regexp "lib/libarm-yolo26n.so.1" \
             build/release/runtime-files.txt
           grep --fixed-strings --line-regexp \
             "lib/libarm-yolo26n.so.$RELEASE_VERSION" build/release/runtime-files.txt
@@ -143,6 +143,8 @@ jobs:
 
           tar --list --gzip --file "$packages/$development" \
             > build/release/development-files.txt
+          grep --fixed-strings --line-regexp "include/arm_runtime.h" \
+            build/release/development-files.txt
           grep --fixed-strings --line-regexp "include/arm_yolo26n.h" \
             build/release/development-files.txt
           grep --fixed-strings --line-regexp "lib/libarm-yolo26n.so" \
@@ -172,7 +174,7 @@ jobs:
           tar --extract --gzip \
             --file arm-yolo26n-$RELEASE_VERSION-rpi5-trixie-arm64.tar.gz \
             --directory "\$candidate"
-          runtime="\$candidate/lib/libarm-yolo26n.so.0"
+          runtime="\$candidate/lib/libarm-yolo26n.so.1"
           test -r "\$runtime"
           python3 -m venv .venv
           .venv/bin/python -m pip install \

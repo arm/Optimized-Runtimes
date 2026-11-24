@@ -6,6 +6,8 @@ NumPy, OpenCV, and repository Python code. No local component is replaced.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 import unittest
 from pathlib import Path
@@ -45,6 +47,16 @@ class TensorSessionBehaviorTests(unittest.TestCase):
                 with self.assertRaises(Yolo26nError):
                     session.execute(np.zeros(session.input_shape, dtype=np.float32))
 
+    def test_session_accepts_unaligned_input(self) -> None:
+        with Yolo26nTensorSession(
+            runtime=configured_runtime(), model=configured_model()
+        ) as session:
+            aligned = np.zeros(session.input_shape, dtype=np.float32)
+            storage = bytearray(aligned.nbytes + 1)
+            unaligned = np.ndarray(aligned.shape, aligned.dtype, buffer=storage, offset=1)
+            self.assertFalse(unaligned.flags.aligned)
+            np.testing.assert_array_equal(session.execute(unaligned), session.execute(aligned))
+
     def test_session_rejects_incompatible_public_inputs_and_model(self) -> None:
         with Yolo26nTensorSession(
             runtime=configured_runtime(), model=configured_model()
@@ -67,6 +79,27 @@ class TensorSessionBehaviorTests(unittest.TestCase):
                 Yolo26nError, "model artifact 'model.bin' does not match its manifest"
             ):
                 Yolo26nTensorSession(runtime=configured_runtime(), model=damaged)
+
+            # A matching manifest lets the same damaged bytes reach the native loader.
+            manifest_path = damaged / "manifest.json"
+            manifest = read_json(manifest_path)
+            manifest["artifact"]["bytes"] = len(b"damaged")
+            manifest["artifact"]["sha256"] = hashlib.sha256(b"damaged").hexdigest()
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(Yolo26nError, "invalid or unsupported model"):
+                Yolo26nTensorSession(runtime=configured_runtime(), model=damaged)
+
+    def test_session_checks_manifest_classes_against_native_output(self) -> None:
+        model = configured_model()
+        with TemporaryDirectory() as directory:
+            bundle = Path(directory)
+            (bundle / "model.bin").symlink_to(model / "model.bin")
+            manifest = read_json(model / "manifest.json")
+            manifest["model"]["class_names"].append("extra")
+            manifest["model"]["output_shape"][1] += 1
+            (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(Yolo26nError, "runtime and model shapes disagree"):
+                Yolo26nTensorSession(runtime=configured_runtime(), model=bundle)
 
 
 class DetectorBehaviorTests(unittest.TestCase):
