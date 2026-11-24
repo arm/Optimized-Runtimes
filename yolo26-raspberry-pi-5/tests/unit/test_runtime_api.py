@@ -47,7 +47,7 @@ class RuntimeAdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "runtime library"):
                 Yolo26nTensorSession(runtime=root / "missing.so", model=root / "missing-model")
 
-            runtime = root / "libarm-yolo26n.so.0"
+            runtime = root / "libarm-yolo26n.so.1"
             runtime.write_bytes(b"not loaded because model admission fails first")
             with self.assertRaisesRegex(FileNotFoundError, "model directory"):
                 Yolo26nTensorSession(runtime=runtime, model=root / "missing-model")
@@ -55,7 +55,7 @@ class RuntimeAdmissionTests(unittest.TestCase):
     def test_session_rejects_a_model_that_does_not_match_its_manifest(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            runtime = root / "libarm-yolo26n.so.0"
+            runtime = root / "libarm-yolo26n.so.1"
             runtime.write_bytes(b"not loaded because model admission fails first")
             model = root / "model"
             _write_model(model, b"model")
