@@ -1,0 +1,29 @@
+Source: arm-yolo26n
+Section: libs
+Priority: optional
+Maintainer: Taylor Watson <Taylor.Watson@arm.com>
+Build-Depends: debhelper-compat (= 13), dh-python, cmake (>= 3.24), patch, pkgconf, pybuild-plugin-pyproject, python3-all (>= 3.13~), python3-numpy, python3-setuptools (>= 77)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/arm/Optimized-Runtimes/tree/main/yolo26-raspberry-pi-5
+
+Package: libarm-yolo26n1
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: YOLO26n inference library for Raspberry Pi 5
+ Native Arm CPU inference for converted YOLO26n models.
+ Model weights are installed separately.
+
+Package: libarm-yolo26n-dev
+Section: libdevel
+Architecture: arm64
+Depends: libarm-yolo26n1 (= ${binary:Version}), ${misc:Depends}
+Description: Development files for the Arm YOLO26n runtime
+ C API headers, linker symlink, and pkg-config metadata.
+
+Package: python3-arm-yolo26n
+Section: python
+Architecture: arm64
+Depends: libarm-yolo26n1 (= ${binary:Version}), python3 (>= 3.13~), python3 (<< 3.14), python3-numpy (>= 2.2), python3-opencv, ${python3:Depends}, ${misc:Depends}
+Description: Python API for the Arm YOLO26n runtime
+ Tensor inference and image detection with the system-installed native library.

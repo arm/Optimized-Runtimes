@@ -27,7 +27,14 @@ DEFAULT_RUNTIME := $(RUNTIME_DIST)/lib/libarm-yolo26n.so.1
 RUNTIME ?= $(DEFAULT_RUNTIME)
 PACKAGE_DIST ?= $(ROOT)/dist/packages
 PYTHON_API_PACKAGE := $(PACKAGE_DIST)/arm_yolo26n-$(VERSION)-py3-none-any.whl
+NATIVE_API_PACKAGE := $(PACKAGE_DIST)/arm_yolo26n-$(VERSION)-py3-none-manylinux_2_41_aarch64.whl
 CONVERTER_PACKAGE := $(PACKAGE_DIST)/arm_yolo26n_converter-$(VERSION)-py3-none-any.whl
+DEBIAN_INPUTS ?= $(ROOT)/build/debian-inputs
+DEBIAN_OUTPUT ?= $(ROOT)/..
+MODEL_PACKAGE_VERSION ?= $(VERSION)+camera1
+MODEL_LICENSE ?=
+MODEL_DEB_ROOT := $(ROOT)/build/debian-model
+MODEL_DEB := $(PACKAGE_DIST)/arm-yolo26n-models_$(MODEL_PACKAGE_VERSION)_all.deb
 RELEASE_PACKAGE := $(PACKAGE_DIST)/arm-yolo26n-$(VERSION)-rpi5-trixie-arm64.tar.gz
 RELEASE_DEVELOPMENT_PACKAGE := \
 	$(PACKAGE_DIST)/arm-yolo26n-$(VERSION)-rpi5-trixie-arm64-dev.tar.gz
@@ -109,6 +116,14 @@ help:
 	  '' \
 	  '  make release' \
 	  '      Build the runtime, converter, and Python API release packages.' \
+	  '  make debian-source' \
+	  '      Prepare a self-contained Debian source package.' \
+	  '  make debian' \
+	  '      Build native and Python Debian packages on arm64 Trixie.' \
+	  '  make test-debian' \
+	  '      Build, install and test the Debian packages offline using Docker.' \
+	  '  make model-deb MODEL=/path/to/model MODEL_LICENSE=/path/to/license' \
+	  '      Package an approved, already-converted model without downloading weights.' \
 	  '' \
 	  '  make clean' \
 	  '      Remove reproducible artifacts under build/ and dist/.' \
@@ -210,8 +225,52 @@ runtime: runtime-configure
 	cmake --install "$(RUNTIME_BUILD)" --prefix "$(RUNTIME_DIST)" --component runtime
 
 # Release packaging
+# CMake owns the dependency revisions and verifies their hashes.
+.PHONY: _debian-inputs debian debian-source test-debian model-deb
+_debian-inputs:
+	install -d "$(DEBIAN_INPUTS)"
+	cmake -DYOLO26N_ARCHIVE_DIR="$(DEBIAN_INPUTS)" -P src/runtime/cmake/dependency-archives.cmake
+
+debian: _debian-inputs
+	DEBIAN_INPUTS="$(DEBIAN_INPUTS)" YOLO26N_LICENSE_FILE="$(ROOT)/../LICENSE" \
+	  dpkg-buildpackage --build=binary --no-sign
+
+debian-source: _debian-inputs
+	@set -o pipefail; git ls-files -z | debian/build-source "$(DEBIAN_INPUTS)" "$(DEBIAN_OUTPUT)"
+
+# Acquire dependencies in the image, then disable network access for the build and install.
+test-debian:
+	@set -eu -o pipefail; image=$$(docker build --quiet --platform linux/arm64 \
+	  --file debian/tests/Dockerfile .); \
+	  git ls-files -z | docker run --rm -i --network none --platform linux/arm64 \
+	    --mount "type=bind,source=$(ROOT)/..,target=/checkout,readonly" \
+	    --workdir /checkout/yolo26-raspberry-pi-5 "$$image" \
+	    bash debian/tests/offline /opt/debian-inputs
+
+model-deb:
+	@test -n "$(MODEL_LICENSE)" && test -s "$(MODEL_LICENSE)" || \
+	  { echo 'Set MODEL_LICENSE to the approved model licence/copyright file.' >&2; exit 1; }
+	dpkg --validate-version '$(MODEL_PACKAGE_VERSION)'
+	rm -rf "$(MODEL_DEB_ROOT)"
+	install -d "$(MODEL_DEB_ROOT)/DEBIAN" "$(MODEL_DEB_ROOT)/usr/share/arm-yolo26n" \
+	  "$(MODEL_DEB_ROOT)/usr/share/doc/arm-yolo26n-models" "$(PACKAGE_DIST)"
+	install -m 644 "$(MODEL)/model.bin" "$(MODEL)/manifest.json" "$(MODEL_DEB_ROOT)/usr/share/arm-yolo26n/"
+	test -s "$(MODEL_DEB_ROOT)/usr/share/arm-yolo26n/model.bin"
+	PYTHONPATH="$(ROOT)/src/runtime/api/python" "$(PYTHON)" -c \
+	  'import sys; from arm_yolo26n._model import _load_model; _load_model(sys.argv[1])' \
+	  "$(MODEL_DEB_ROOT)/usr/share/arm-yolo26n"
+	install -m 644 "$(MODEL_LICENSE)" "$(MODEL_DEB_ROOT)/usr/share/doc/arm-yolo26n-models/copyright"
+	printf '%s\n' 'Package: arm-yolo26n-models' 'Version: $(MODEL_PACKAGE_VERSION)' \
+	  'Architecture: all' 'Section: misc' 'Priority: optional' \
+	  'Maintainer: Taylor Watson <Taylor.Watson@arm.com>' \
+	  'Depends: libarm-yolo26n1 (>= $(VERSION))' \
+	  'Description: Converted YOLO26n model for the Arm Raspberry Pi 5 runtime' \
+	  ' Model weights and metadata supplied by the package builder.' \
+	  > "$(MODEL_DEB_ROOT)/DEBIAN/control"
+	dpkg-deb --build --root-owner-group "$(MODEL_DEB_ROOT)" "$(MODEL_DEB)"
+
 .PHONY: release
-release: runtime _release-converter _release-api
+release: runtime _release-converter _release-api _release-native-api
 	@# The runtime archive combines CMake's installed runtime with both wheels.
 	@# The development archive contains CMake's header and linker name. A staging
 	@# directory keeps those layouts separate and makes publication into
@@ -263,6 +322,27 @@ _release-api: _dev
 	mkdir -p "$(PACKAGE_DIST)"
 	PIP_CONFIG_FILE=/dev/null "$(DEV_VENV)/bin/python" -m pip wheel \
 	  --no-deps --no-build-isolation --wheel-dir "$(PACKAGE_DIST)" .
+
+.PHONY: _release-native-api
+_release-native-api: runtime _dev
+	@# Package CMake's library; auditwheel checks Linux compatibility.
+	@set -eu; staging="$$(mktemp -d)"; \
+	  trap 'rm -rf -- "$$staging"' EXIT; \
+	  package="$$staging/project/src/runtime/api/python/arm_yolo26n"; \
+	  install --directory "$$package/lib" "$$package/licenses" "$$staging/unrepaired"; \
+	  cp pyproject.toml setup.py VERSION "$$staging/project/"; \
+	  cp src/runtime/api/python/arm_yolo26n/*.py \
+	    src/runtime/api/python/arm_yolo26n/README.md "$$package/"; \
+	  install --mode 0644 "$(ROOT)/../LICENSE" "$$staging/project/LICENSE"; \
+	  install --mode 0644 "$(RUNTIME_DIST)/lib/libarm-yolo26n.so.1" "$$package/lib/"; \
+	  install --mode 0644 "$(RUNTIME_DIST)/share/doc/arm-yolo26n/LICENSE" "$$package/licenses/"; \
+	  cp -R "$(RUNTIME_DIST)/share/doc/arm-yolo26n/licenses/." "$$package/licenses/"; \
+	  PIP_CONFIG_FILE=/dev/null "$(DEV_VENV)/bin/python" -m pip wheel \
+	    --no-deps --no-build-isolation --wheel-dir "$$staging/unrepaired" "$$staging/project"; \
+	  PATH="$(DEV_VENV)/bin:$$PATH" "$(DEV_VENV)/bin/python" -m auditwheel repair --only-plat \
+	    --plat manylinux_2_41_aarch64 --wheel-dir "$(PACKAGE_DIST)" \
+	    "$$staging/unrepaired/arm_yolo26n-$(VERSION)-py3-none-linux_aarch64.whl"; \
+	  test -f "$(NATIVE_API_PACKAGE)"
 
 # Examples
 .PHONY: examples example-video example-camera

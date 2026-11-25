@@ -1,0 +1,66 @@
+#!/bin/bash
+# Run with a private root filesystem and no network. A successful run also
+# checks that the binary packages can be removed again.
+set -euo pipefail
+inputs=$1
+root=$PWD
+output=${2:-}
+# The Make target provides this empty marker via the dedicated test image.
+# A chroot for manual testing must opt in explicitly.
+test -f /etc/arm-yolo26n-package-test-root || { echo 'This test needs a disposable package test root.' >&2; exit 1; }
+if ! awk -F: 'NR > 2 && $1 !~ /^ *lo *$/ {exit 1}' /proc/net/dev; then
+    echo "The package test must run without external network interfaces." >&2
+    exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+debian/build-source "$inputs" "$work"
+cd "$work"
+dpkg-source --extract ./*.dsc source
+cd source
+export YOLO26N_RUNTIME_API_TEST_MODEL="$work/fixture.bin"
+python3 tests/make_native_fixture.py "$YOLO26N_RUNTIME_API_TEST_MODEL"
+dpkg-buildpackage --build=full -sa --no-sign
+cd "$work"
+lintian --allow-root --fail-on error ./*.changes
+
+# Trixie slim excludes documentation by default. Exercise the normal package layout.
+dpkg --path-include='/usr/share/doc/libarm-yolo26n1/*' -i \
+    ./libarm-yolo26n1_*.deb ./libarm-yolo26n-dev_*.deb ./python3-arm-yolo26n_*.deb
+test "$(pkg-config --modversion arm-yolo26n)" = "$(cat source/VERSION)"
+cc -std=c11 -Wall -Werror "$root/src/runtime/tests/runtime_api_test.c" \
+    $(pkg-config --cflags --libs arm-yolo26n) -o consumer
+./consumer
+python3 -I - <<'PYTHON'
+from importlib.metadata import metadata
+from pathlib import Path
+import tomllib
+
+from packaging.requirements import Requirement
+from arm_yolo26n import Yolo26Detector, Yolo26nTensorSession
+
+project = tomllib.loads(Path("source/pyproject.toml").read_text())["project"]
+installed = metadata(project["name"])
+assert installed["Version"] == Path("source/VERSION").read_text().strip()
+expected = {Requirement(req) for req in project["dependencies"]}
+extras = project.get("optional-dependencies", {})
+assert set(installed.get_all("Provides-Extra", [])) == set(extras)
+for extra, requirements in extras.items():
+    expected.update(Requirement(f'{req}; extra == "{extra}"') for req in requirements)
+assert {Requirement(req) for req in installed.get_all("Requires-Dist", [])} == expected
+PYTHON
+cmp source/debian/copyright /usr/share/doc/libarm-yolo26n1/copyright
+for dependency in cpuinfo fxdiv pthreadpool xnnpack; do
+    test -s "/usr/share/doc/libarm-yolo26n1/licenses/$dependency/LICENSE" || \
+        test -s "/usr/share/doc/libarm-yolo26n1/licenses/$dependency/LICENSE.gz"
+done
+dpkg --purge python3-arm-yolo26n libarm-yolo26n-dev libarm-yolo26n1
+test ! -e /usr/include/arm_runtime.h
+test ! -e /usr/lib/aarch64-linux-gnu/libarm-yolo26n.so.1
+
+if [[ -n "$output" ]]; then
+    mkdir -p "$output"
+    artifacts=(*.deb *.dsc *.tar.* *.changes *.buildinfo)
+    cp "${artifacts[@]}" "$output/"
+    sha256sum "${artifacts[@]}" > "$output/SHA256SUMS"
+fi
