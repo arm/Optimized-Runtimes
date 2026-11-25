@@ -18,7 +18,7 @@ This runtime runs YOLO26n on Raspberry Pi 5 with Raspberry Pi OS Trixie. It is
 a fixed-graph implementation that uses model-specific memory planning, custom
 operators, and operator fusion to maximize throughput on the Raspberry Pi CPU.
 
-The runtime supports the standard YOLO26n model and compatible fine-tuned
+The runtime supports the pretrained YOLO26n model and compatible fine-tuned
 variants at square resolutions of 320, 480, 640, 800, 960, and 1280 pixels.
 
 ## Performance
@@ -72,7 +72,7 @@ cd Optimized-Runtimes/yolo26-raspberry-pi-5
 
 ### Run an example
 
-Run object detection on a sample video using the standard YOLO26n checkpoint:
+Run object detection on a sample video using the pretrained YOLO26n checkpoint:
 
 ```bash
 make example-video
@@ -127,13 +127,53 @@ make runtime
 The resulting runtime is installed under `dist/runtime/`, where the examples
 and benchmark consume it automatically.
 
+### Installing the Python API
+
+The manylinux wheel bundles the native library for Raspberry Pi 5 running 64-bit
+Raspberry Pi OS Trixie and Python 3.13. Download the wheel from
+[GitHub Releases](https://github.com/arm/Optimized-Runtimes/releases) or find it
+in `dist/packages/` after `make release`. From the directory containing the
+wheel, install it in a virtual environment.
+
+```sh
+python3 -m venv .venv-runtime
+wheel=./arm_yolo26n-0.2.0-py3-none-manylinux_2_41_aarch64.whl
+.venv-runtime/bin/python -m pip install "$wheel"
+```
+
+This installs NumPy for tensor inference. For image detection with
+`Yolo26Detector`, use the same wheel if your environment already provides
+`cv2`. In a fresh environment, install the image extra to get headless OpenCV.
+
+```sh
+.venv-runtime/bin/python -m pip install "${wheel}[images]"
+```
+
+For system Python, [install the Debian packages](debian/README.md#install-the-packages)
+including `python3-arm-yolo26n`. For the converted YOLO26n model, also install
+`arm-yolo26n-model` and use `model="/usr/share/arm-yolo26n/"`. See the
+[Python API](src/runtime/api/python/arm_yolo26n/README.md) for inference examples.
+
 ### Acquiring a model
 
-The examples and benchmark require a YOLO26n checkpoint converted for this
-runtime. If the default model is absent, their Make targets download the pinned
-standard YOLO26n checkpoint and convert it automatically.
+If you installed the wheel and want the converted 640 × 640 YOLO26n model,
+download the model archive and its `.sha256` file from the same release.
+Verify and extract the converted weights and class names on the Pi.
 
-The benchmark normally uses the standard model because its classes match the
+```sh
+archive=arm-yolo26n-model-0.2.0-640.tar.gz
+sha256sum --check "$archive.sha256" &&
+  mkdir yolo26n-640 &&
+  tar -xzf "$archive" -C yolo26n-640
+```
+
+Pass `model="yolo26n-640"` to the Python API.
+
+The examples and benchmark use a converted YOLO26n model. If the default model
+is absent, Make downloads the pinned version of Ultralytics' pretrained
+`yolo26n.pt` checkpoint and converts it automatically.
+
+The benchmark normally uses this checkpoint because its classes match the
 default COCO dataset. To use a compatible fine-tuned checkpoint with the video
 or camera examples, convert it first:
 
@@ -147,6 +187,8 @@ The default conversion uses 640x640 input and writes the model under
 ```bash
 make model CHECKPOINT=/path/to/your-checkpoint.pt RESOLUTION=320
 ```
+
+To convert on another machine, see the [converter README](src/converter/README.md#python-api).
 
 ## Examples and benchmarks
 

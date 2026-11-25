@@ -1,0 +1,97 @@
+#!/bin/bash
+# Run with a private root filesystem and no network. A successful run also
+# checks that the binary packages can be removed again.
+set -euo pipefail
+
+inputs=$1
+output=${2:-}
+
+# The Make target provides this empty marker via the dedicated test image.
+# A chroot for manual testing must opt in explicitly.
+test -f /etc/arm-yolo26n-package-test-root || { echo 'This test needs a disposable package test root.' >&2; exit 1; }
+if ! awk -F: 'NR > 2 && $1 !~ /^ *lo *$/ {exit 1}' /proc/net/dev; then
+    echo "The package test must run without external network interfaces." >&2
+    exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export YOLO26N_RUNTIME_API_TEST_MODEL="$work/fixture/model.bin"
+
+echo 'Build the packages offline from the unpacked Debian source'
+debian/build-source "$inputs" "$work"
+cd "$work"
+dpkg-source --extract ./*.dsc source
+(
+    cd source
+    PYTHONPATH=src python3 -B tests/make_native_fixture.py --export "$work/fixture"
+    dpkg-buildpackage --build=full -sa --no-sign
+)
+lintian --allow-root --fail-on error ./*.changes
+
+echo 'Install the runtime, development files and Python binding'
+# Trixie slim excludes documentation by default. Exercise the normal package layout.
+dpkg --path-include='/usr/share/doc/libarm-yolo26n1/*' -i \
+    ./libarm-yolo26n1_*.deb ./libarm-yolo26n-dev_*.deb ./python3-arm-yolo26n_*.deb
+
+echo 'Verify the installed C API with pkg-config'
+test "$(pkg-config --modversion arm-yolo26n)" = "$(cat source/VERSION)"
+cc -std=c11 -Wall -Werror source/src/runtime/tests/runtime_api_test.c \
+    $(pkg-config --cflags --libs arm-yolo26n) -o consumer
+./consumer
+
+echo 'Verify installed Python dependencies, tensor inference and detection'
+python3 -I - <<'PYTHON'
+import tomllib
+from importlib.metadata import metadata
+from pathlib import Path
+
+import numpy as np
+from arm_yolo26n import DetectorConfig, Yolo26Detector, Yolo26nTensorSession
+from packaging.requirements import Requirement
+
+project = tomllib.loads(Path("source/pyproject.toml").read_text())["project"]
+installed = metadata(project["name"])
+assert installed["Version"] == Path("source/VERSION").read_text().strip()
+expected = {Requirement(req) for req in project["dependencies"]}
+extras = project.get("optional-dependencies", {})
+assert set(installed.get_all("Provides-Extra", [])) == set(extras)
+for extra, requirements in extras.items():
+    expected.update(Requirement(f'{req}; extra == "{extra}"') for req in requirements)
+requirements = {Requirement(req) for req in installed.get_all("Requires-Dist", [])}
+assert requirements == expected
+(numpy_req,) = (req for req in requirements if req.name == "numpy" and req.marker is None)
+assert np.__version__ in numpy_req.specifier, (
+    f"Installed NumPy {np.__version__} does not satisfy {numpy_req}"
+)
+
+with Yolo26nTensorSession(model="fixture") as session:
+    prediction = session.execute(np.zeros((1, 3, 320, 320), dtype=np.float32))
+    assert prediction.shape == (1, 7, 2100)
+    assert np.isfinite(prediction).all()
+# Zero weights give every class a score of 0.5 and every box zero area.
+with Yolo26Detector(model="fixture", config=DetectorConfig(confidence=0.5)) as detector:
+    result = detector.detect(np.zeros((240, 300, 3), dtype=np.uint8), pixel_format="BGR")
+    assert result.source_shape == (240, 300) and not result.detections
+PYTHON
+
+echo 'Verify the installed copyright and dependency licences'
+cmp source/debian/copyright /usr/share/doc/libarm-yolo26n1/copyright
+for dependency in cpuinfo fxdiv pthreadpool xnnpack; do
+    test -s "/usr/share/doc/libarm-yolo26n1/licenses/$dependency/LICENSE" || \
+        test -s "/usr/share/doc/libarm-yolo26n1/licenses/$dependency/LICENSE.gz"
+done
+
+echo 'Purge the packages and check that the installed files are gone'
+dpkg --purge python3-arm-yolo26n libarm-yolo26n-dev libarm-yolo26n1
+test ! -e /usr/lib/python3/dist-packages/arm_yolo26n
+test ! -e /usr/include/arm_runtime.h
+test ! -e /usr/lib/aarch64-linux-gnu/libarm-yolo26n.so.1
+
+if [[ -n "$output" ]]; then
+    echo 'Save the tested packages and checksums'
+    mkdir -p "$output"
+    artifacts=(*.deb *.dsc *.tar.* *.changes *.buildinfo)
+    cp "${artifacts[@]}" "$output/"
+    sha256sum "${artifacts[@]}" > "$output/SHA256SUMS"
+fi

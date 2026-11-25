@@ -1,0 +1,13 @@
+Source: arm-yolo26n-model
+Section: misc
+Priority: optional
+Maintainer: Taylor Watson <Taylor.Watson@arm.com>
+Build-Depends: debhelper-compat (= 13), base-files (>= 13.8+deb13u7)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: arm-yolo26n-model
+Architecture: all
+Depends: libarm-yolo26n1 (>= ${source:Upstream-Version}), ${misc:Depends}
+Description: Ultralytics YOLO26n model converted for Raspberry Pi 5 (640 x 640)
+ Includes detection weights and COCO class names for the Arm YOLO26n runtime.

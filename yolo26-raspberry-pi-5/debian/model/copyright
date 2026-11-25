@@ -1,0 +1,8 @@
+Upstream model: YOLO26n
+Source: https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
+Model copyright: Ultralytics
+Packaging copyright: 2026 Arm Limited and/or its affiliates
+Model license: AGPL-3.0
+
+Converted by Arm for Raspberry Pi 5 inference without retraining.
+Initial packaging date: 10 December 2026.

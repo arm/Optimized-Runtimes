@@ -1,0 +1,4 @@
+libarm-yolo26n.so.1 libarm-yolo26n1 #MINVER#
+ arm_yolo26n_get_api@Base 0.2.0
+ y26_native_arena_bytes@Base 0.2.0
+ y26_native_preprocess_image_no_resize@Base 0.2.0

@@ -122,8 +122,8 @@ class Yolo26Detector:
     def __init__(
         self,
         *,
-        runtime: str | Path,
         model: str | Path,
+        runtime: str | Path | None = None,
         config: DetectorConfig | None = None,
     ) -> None:
         self.config = config or DetectorConfig()

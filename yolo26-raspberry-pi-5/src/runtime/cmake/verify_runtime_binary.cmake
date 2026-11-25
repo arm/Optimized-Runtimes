@@ -28,6 +28,19 @@ foreach(line IN LISTS dynamic_section_lines)
     list(APPEND actual_libraries "${CMAKE_MATCH_1}")
   endif()
 endforeach()
+# Debian's stack protector reads __stack_chk_guard from the system loader.
+# Allow the loader dependency only when the library imports that guard.
+list(FIND actual_libraries "ld-linux-aarch64.so.1" loader_index)
+if(NOT loader_index EQUAL -1)
+  execute_process(
+    COMMAND "${NM_EXECUTABLE}" -D --undefined-only "${NATIVE_RUNTIME}"
+    OUTPUT_VARIABLE undefined_symbols
+    COMMAND_ERROR_IS_FATAL ANY)
+  if(undefined_symbols MATCHES "__stack_chk_guard@")
+    list(APPEND expected_libraries ld-linux-aarch64.so.1)
+  endif()
+endif()
+list(SORT expected_libraries)
 list(SORT actual_libraries)
 if(NOT actual_libraries STREQUAL expected_libraries)
   message(FATAL_ERROR

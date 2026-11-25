@@ -1,0 +1,7 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+execute_after_dh_installdocs:
+	{ echo; cat /usr/share/common-licenses/AGPL-3.0; } >> debian/arm-yolo26n-model/usr/share/doc/arm-yolo26n-model/copyright

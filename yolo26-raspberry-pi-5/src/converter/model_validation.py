@@ -261,8 +261,6 @@ def _read_convolution_block(
     assert isinstance(activation, DecodedModule)
     activation_kind = getattr(type(activation), "_global", None)
     if activation_kind == "torch.nn.modules.activation.SiLU":
-        if getattr(activation, "inplace", None) is not True:
-            raise RejectedInput(f"unsupported SiLU metadata: {path}")
         semantic_activation = ConvolutionActivation.SILU
     elif activation_kind == "torch.nn.modules.linear.Identity":
         semantic_activation = ConvolutionActivation.IDENTITY
