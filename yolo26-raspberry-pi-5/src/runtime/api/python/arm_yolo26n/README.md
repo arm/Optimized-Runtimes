@@ -9,10 +9,17 @@ YOLO26n runtime:
 - `Yolo26Detector` is the high-level image interface. It accepts uint8 NumPy
   images and returns class-labelled detections in source-image coordinates.
 
-Both interfaces accept the runtime library and converted model directory as
-separate, explicit inputs. The package validates the model and tensor contract
-before creating the native model handle. It reads `model.bin` once, verifies
-those bytes against the manifest, and passes them to the native runtime.
+Both interfaces take the converted model directory. By default they use the
+wheel's bundled library first, then the system-installed library at
+`/usr/lib/aarch64-linux-gnu/libarm-yolo26n.so.1`. An explicit `runtime=` path
+overrides both. A Python-only wheel can use either the system library or the
+explicit path. The package reads `model.bin` once, verifies the bytes against
+the manifest, and checks the model and tensor contract before creating the
+native handle.
+
+See [Installing the Python API](../../../../../README.md#installing-the-python-api)
+for the wheel, the optional OpenCV dependency for image detection, and local
+Debian package installation.
 
 ## Raw tensor execution
 

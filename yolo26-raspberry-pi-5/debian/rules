@@ -1,0 +1,33 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+DEBIAN_INPUTS ?= $(CURDIR)/vendor
+YOLO26N_LICENSE_FILE ?= $(CURDIR)/LICENSE
+
+%:
+	dh $@ --with python3 --buildsystem=cmake --sourcedirectory=src/runtime
+
+override_dh_auto_configure:
+	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+		-DFETCHCONTENT_FULLY_DISCONNECTED=OFF -DYOLO26N_ARCHIVE_DIR="$(DEBIAN_INPUTS)" \
+		-DYOLO26N_LICENSE_FILE="$(YOLO26N_LICENSE_FILE)"
+
+override_dh_auto_build:
+	dh_auto_build
+	pybuild --system pyproject --build
+
+override_dh_auto_test:
+	dh_auto_test -- ARGS="--output-on-failure"
+	PYTHONPATH=src/runtime/api/python python3 -m unittest discover -s tests/unit -p 'test_runtime*.py'
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/tmp
+	mv debian/tmp/usr/share/doc/arm-yolo26n debian/tmp/usr/share/doc/libarm-yolo26n1
+	pybuild --system pyproject --install --dest-dir "$(CURDIR)/debian/tmp" \
+		--install-dir /usr/lib/python3/dist-packages
+
+override_dh_auto_clean:
+	dh_auto_clean
+	pybuild --system pyproject --clean
+
+override_dh_python3:
+	dh_python3 --no-guessing-deps

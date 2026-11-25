@@ -103,7 +103,8 @@ jobs:
       - name: Download retained build packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: main-build-${{ github.sha }}
+          pattern: main-{build,debian}-${{ github.sha }}
+          merge-multiple: true
           path: build/release/input
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
@@ -114,13 +115,22 @@ jobs:
           packages="$PWD/build/release/input"
           runtime="arm-yolo26n-$RELEASE_VERSION-rpi5-trixie-arm64.tar.gz"
           development="arm-yolo26n-$RELEASE_VERSION-rpi5-trixie-arm64-dev.tar.gz"
-          test "$(find "$packages" -maxdepth 1 -type f | wc -l)" -eq 4
+          test "$(find "$packages" -maxdepth 1 -type f | wc -l)" -eq 8
+          test -f "$packages/arm_yolo26n-$RELEASE_VERSION-py3-none-manylinux_2_41_aarch64.whl"
+          test -f "$packages/arm_yolo26n_converter-$RELEASE_VERSION-py3-none-any.whl"
           test -f "$packages/$runtime"
           test -f "$packages/$runtime.sha256"
           test -f "$packages/$development"
           test -f "$packages/$development.sha256"
           (cd "$packages" && sha256sum --check "$runtime.sha256")
           (cd "$packages" && sha256sum --check "$development.sha256")
+
+          deb_version="$(dpkg-parsechangelog -l"$PROJECT_DIR/debian/changelog" -SVersion)"
+          model_version="$(dpkg-parsechangelog -l"$PROJECT_DIR/debian/model/changelog" -SVersion)"
+          for deb in "libarm-yolo26n1_${deb_version}_arm64.deb" "arm-yolo26n-model_${model_version}_all.deb"; do
+            test "$(dpkg-deb -W --showformat='${Package}_${Version}_${Architecture}.deb' "$packages/$deb")" = "$deb"
+          done
+          (cd "$packages" && sha256sum ./*.deb > SHA256SUMS-debian)
 
           tar --list --gzip --file "$packages/$runtime" > build/release/runtime-files.txt
           grep --fixed-strings --line-regexp "lib/libarm-yolo26n.so.1" \
@@ -165,6 +175,25 @@ jobs:
           [Build and test run]($BUILD_RUN_URL)
 
           [Black Duck run]($BLACK_DUCK_RUN_URL)
+
+          ### Debian packages
+
+          The attached Debian packages include the arm64 runtime and the stock
+          640 × 640 YOLO26n weights. Import the Debian packages into the camera
+          application's APT repository so APT can install its dependencies by name.
+
+          ### Python image detection
+
+          In 0.1 the Python package installed headless OpenCV by default. In
+          $RELEASE_VERSION the base wheel installs NumPy for tensor inference.
+          If your environment already provides \`cv2\`, it can also run
+          \`Yolo26Detector\`. In a fresh environment, install the wheel with the
+          \`[images]\` extra to use the detector.
+
+          ~~~sh
+          python3 -m venv .venv-runtime
+          .venv-runtime/bin/python -m pip install "./arm_yolo26n-$RELEASE_VERSION-py3-none-manylinux_2_41_aarch64.whl[images]"
+          ~~~
 
           Stage the candidate in a clean qualification directory:
 

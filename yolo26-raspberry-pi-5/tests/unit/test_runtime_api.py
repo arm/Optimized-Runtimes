@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from arm_yolo26n import Yolo26nError, Yolo26nTensorSession
+from arm_yolo26n import Yolo26nError, Yolo26nTensorSession, yolo26n
 
 
 def _write_model(directory: Path, payload: bytes) -> None:
@@ -41,6 +44,59 @@ def _write_model(directory: Path, payload: bytes) -> None:
 
 
 class RuntimeAdmissionTests(unittest.TestCase):
+    def test_default_library_prefers_the_matching_platform_wheel(self) -> None:
+        bundled = Path(yolo26n.__file__).parent / "lib" / "libarm-yolo26n.so.1"
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(Path, "read_text", side_effect=FileNotFoundError),
+            patch.object(yolo26n.platform, "system", return_value="Linux"),
+            patch.object(yolo26n.platform, "machine", return_value="aarch64"),
+            patch.object(yolo26n, "_linux_aarch64_hwcap", return_value=yolo26n._REQUIRED_HWCAP),
+        ):
+            self.assertEqual(yolo26n._default_runtime_path(), bundled)
+
+    def test_default_library_finds_the_debian_multiarch_install(self) -> None:
+        system = Path("/usr/lib/aarch64-linux-gnu/libarm-yolo26n.so.1")
+        with (
+            patch.object(Path, "is_file", autospec=True, side_effect=lambda path: path == system),
+            patch.object(yolo26n.platform, "system", return_value="Linux"),
+            patch.object(yolo26n.platform, "machine", return_value="aarch64"),
+            patch.object(yolo26n, "_linux_aarch64_hwcap", return_value=yolo26n._REQUIRED_HWCAP),
+        ):
+            self.assertEqual(yolo26n._default_runtime_path(), system)
+
+    def test_default_library_requires_the_builds_cpu_features(self) -> None:
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(yolo26n.platform, "system", return_value="Linux"),
+            patch.object(yolo26n.platform, "machine", return_value="aarch64"),
+            patch.object(yolo26n, "_linux_aarch64_hwcap") as hwcap,
+        ):
+            for bit in (0, 1, 7, 8, 9, 10, 12):
+                with self.subTest(bit=bit), self.assertRaisesRegex(Yolo26nError, "Armv8.2-A"):
+                    hwcap.return_value = yolo26n._REQUIRED_HWCAP & ~(1 << bit)
+                    yolo26n._default_runtime_path()
+
+    def test_default_library_requires_linux_aarch64(self) -> None:
+        with (
+            patch.object(Path, "is_file", return_value=True),
+            patch.object(yolo26n.platform, "system", return_value="Linux"),
+            patch.object(yolo26n.platform, "machine", return_value="x86_64"),
+            self.assertRaisesRegex(Yolo26nError, "Linux AArch64"),
+        ):
+            yolo26n._default_runtime_path()
+
+    def test_tensor_import_does_not_load_the_image_dependencies(self) -> None:
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from arm_yolo26n import Yolo26nTensorSession; "
+                "import sys; assert 'cv2' not in sys.modules",
+            ],
+            check=True,
+        )
+
     def test_session_requires_runtime_and_model_as_separate_inputs(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -49,7 +105,10 @@ class RuntimeAdmissionTests(unittest.TestCase):
 
             runtime = root / "libarm-yolo26n.so.1"
             runtime.write_bytes(b"not loaded because model admission fails first")
-            with self.assertRaisesRegex(FileNotFoundError, "model directory"):
+            with (
+                patch.object(yolo26n, "_default_runtime_path", side_effect=AssertionError),
+                self.assertRaisesRegex(FileNotFoundError, "model directory"),
+            ):
                 Yolo26nTensorSession(runtime=runtime, model=root / "missing-model")
 
     def test_session_rejects_a_model_that_does_not_match_its_manifest(self) -> None:
