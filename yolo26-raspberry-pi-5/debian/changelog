@@ -1,0 +1,5 @@
+arm-yolo26n (0.2.0-1) UNRELEASED; urgency=medium
+
+  * Initial Debian packaging of the native runtime, C API and Python binding.
+
+ -- Taylor Watson <Taylor.Watson@arm.com>  Tue, 01 Dec 2026 09:00:00 -0800

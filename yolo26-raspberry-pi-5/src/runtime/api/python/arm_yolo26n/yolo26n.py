@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import platform
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,17 @@ __all__ = ["Yolo26nTensorSession"]
 
 _NATIVE_FP32 = 1
 _NATIVE_STATUS_OK = 0
+# Linux arm64 <asm/hwcap.h> flags for the packaged -march=armv8.2-a+fp16 build.
+_AT_HWCAP = 16
+_REQUIRED_HWCAP = (
+    (1 << 0)  # FP
+    | (1 << 1)  # ASIMD
+    | (1 << 7)  # CRC32
+    | (1 << 8)  # ATOMICS
+    | (1 << 9)  # FPHP
+    | (1 << 10)  # ASIMDHP
+    | (1 << 12)  # ASIMDRDM
+)
 type _FloatArray = NDArray[np.float32]
 type _Uint8Array = NDArray[np.uint8]
 
@@ -64,6 +76,31 @@ class _TensorInfo(ctypes.Structure):
             size *= shape[axis]
         if self.dtype != _NATIVE_FP32 or self.byte_size != size or self.alignment != fp32.alignment:
             raise Yolo26nError("YOLO26n runtime requires incompatible FP32 buffers")
+
+
+def _linux_aarch64_hwcap() -> int:
+    # glibc reads the process's ELF auxiliary vector even when procfs is hidden.
+    getauxval = ctypes.CDLL(None).getauxval
+    getauxval.argtypes = [ctypes.c_ulong]
+    getauxval.restype = ctypes.c_ulong
+    return int(getauxval(_AT_HWCAP))
+
+
+def _default_runtime_path() -> Path:
+    runtime = Path(__file__).parent / "lib" / "libarm-yolo26n.so.1"
+    # Prefer the wheel's bundled library, then the system package.
+    if not runtime.is_file():
+        runtime = Path("/usr/lib/aarch64-linux-gnu/libarm-yolo26n.so.1")
+    if not runtime.is_file():
+        raise FileNotFoundError(
+            "the Arm YOLO26n native library is not installed; install libarm-yolo26n1 "
+            "or the Raspberry Pi 5 platform wheel, or pass runtime=/path/to/libarm-yolo26n.so.1"
+        )
+    if platform.system() != "Linux" or platform.machine() not in {"aarch64", "arm64"}:
+        raise Yolo26nError("the packaged YOLO26n runtime requires Linux AArch64")
+    if _linux_aarch64_hwcap() & _REQUIRED_HWCAP != _REQUIRED_HWCAP:
+        raise Yolo26nError("the packaged YOLO26n runtime requires Armv8.2-A with FP16")
+    return runtime
 
 
 class _NativeLibrary:
@@ -183,8 +220,9 @@ class Yolo26nTensorSession:
     reverse two path-like arguments.
     """
 
-    def __init__(self, *, runtime: str | Path, model: str | Path) -> None:
-        runtime_path = Path(runtime).expanduser().resolve()
+    def __init__(self, *, model: str | Path, runtime: str | Path | None = None) -> None:
+        runtime_path = _default_runtime_path() if runtime is None else Path(runtime)
+        runtime_path = runtime_path.expanduser().resolve()
         if not runtime_path.is_file():
             raise FileNotFoundError(f"YOLO26n runtime library does not exist: {runtime_path}")
         model_data = _load_model(model)

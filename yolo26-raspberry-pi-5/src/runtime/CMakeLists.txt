@@ -31,32 +31,30 @@ endif()
 find_program(PATCH_EXECUTABLE patch REQUIRED)
 set(FETCHCONTENT_QUIET OFF)
 
+include(cmake/dependency-archives.cmake)
+
 # Pinned native dependencies
 # Fetch and patch each archive without configuring its top-level project.
 # XNNPACK is added once below, after its build options and source dependencies
 # have been set.
 FetchContent_Declare(cpuinfo
-  URL https://codeload.github.com/pytorch/cpuinfo/tar.gz/f9a03241f8c3d4ed0c9728f5d70bff873d43d4e0
-  URL_HASH SHA256=90e3f1a6c3671a0f94259a1e35ad0524ec9d6a8e9275aeb1e3af502341b9eb0e
+  ${cpuinfo_archive}
   SOURCE_DIR "${CMAKE_BINARY_DIR}/sources/cpuinfo"
   SOURCE_SUBDIR _populate_only)
 # The pinned XNNPACK revision selects this same revision from FXdiv's canonical
 # upstream repository.
 FetchContent_Declare(fxdiv
-  URL https://codeload.github.com/Maratyszcza/FXdiv/tar.gz/b408327ac2a15ec3e43352421954f5b1967701d1
-  URL_HASH SHA256=9ccf554541666b5c089ad5dd465141d671c99971f36d72f313652f5c49ffce14
+  ${fxdiv_archive}
   SOURCE_DIR "${CMAKE_BINARY_DIR}/sources/fxdiv"
   SOURCE_SUBDIR _populate_only)
 FetchContent_Declare(pthreadpool
-  URL https://codeload.github.com/google/pthreadpool/tar.gz/a56dcd79c699366e7ac6466792c3025883ff7704
-  URL_HASH SHA256=0663f88fbfc3e7e2c3e2522e18a460af94367aade7a5caf20b037b2eb7940173
+  ${pthreadpool_archive}
   SOURCE_DIR "${CMAKE_BINARY_DIR}/sources/pthreadpool"
   SOURCE_SUBDIR _populate_only
   PATCH_COMMAND "${PATCH_EXECUTABLE}" --strip=3 --batch --forward
     --input=${CMAKE_CURRENT_SOURCE_DIR}/patches/pthreadpool-spin-wait.patch)
 FetchContent_Declare(xnnpack
-  URL https://codeload.github.com/google/XNNPACK/tar.gz/1adaa7c709d4839d29e1f219cb962b01c9e6a905
-  URL_HASH SHA256=a101582c57d3d45f9fdb4d89b7aad7b9dbe4b488b429ccde483e199d564a9c41
+  ${xnnpack_archive}
   SOURCE_DIR "${CMAKE_BINARY_DIR}/sources/xnnpack"
   SOURCE_SUBDIR _populate_only
   PATCH_COMMAND "${PATCH_EXECUTABLE}" --strip=3 --batch --forward
@@ -187,9 +185,21 @@ install(TARGETS arm_yolo26n
 install(FILES arm_runtime.h arm_yolo26n.h
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
   COMPONENT development)
+# Keep pkg-config paths relative, including multiarch layouts.
+file(RELATIVE_PATH arm_yolo26n_pc_prefix
+  "${CMAKE_INSTALL_FULL_LIBDIR}/pkgconfig" "${CMAKE_INSTALL_PREFIX}")
+file(RELATIVE_PATH arm_yolo26n_pc_libdir
+  "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_FULL_LIBDIR}")
+file(RELATIVE_PATH arm_yolo26n_pc_includedir
+  "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+configure_file(arm-yolo26n.pc.in arm-yolo26n.pc @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/arm-yolo26n.pc"
+  DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+  COMPONENT development)
 install(DIRECTORY licenses/
   DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/arm-yolo26n/licenses"
   COMPONENT runtime)
-install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../../../LICENSE"
+set(YOLO26N_LICENSE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/../../../LICENSE" CACHE FILEPATH "Project licence")
+install(FILES "${YOLO26N_LICENSE_FILE}"
   DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/arm-yolo26n"
   COMPONENT runtime)

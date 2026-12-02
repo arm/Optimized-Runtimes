@@ -1,0 +1,4 @@
+usr/lib/*/libarm-yolo26n.so
+usr/lib/*/pkgconfig/arm-yolo26n.pc
+usr/include/arm_yolo26n.h
+usr/include/arm_runtime.h
