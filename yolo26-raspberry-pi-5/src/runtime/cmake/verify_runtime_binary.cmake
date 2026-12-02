@@ -46,19 +46,18 @@ foreach(row IN LISTS symbol_rows)
   string(REGEX REPLACE ".* " "" symbol "${row}")
   list(APPEND actual_exports "${symbol}")
 endforeach()
-list(SORT actual_exports)
 set(expected_exports
+  arm_runtime_create
+  arm_runtime_destroy
+  arm_runtime_execute
+  arm_runtime_get_input_info
+  arm_runtime_get_output_info
+  arm_runtime_status_message
   y26_native_arena_bytes
-  y26_native_calls
-  y26_native_class_count
-  y26_native_create
-  y26_native_destroy
-  y26_native_execute
-  y26_native_graphs
-  y26_native_input_bytes
-  y26_native_output_bytes
-  y26_native_preprocess_image_no_resize
-  y26_native_resolution)
+  y26_native_preprocess_image_no_resize)
+# Compare symbol names independently of nm output and declaration order.
+list(SORT actual_exports)
+list(SORT expected_exports)
 if(NOT actual_exports STREQUAL expected_exports)
   message(FATAL_ERROR "Unexpected native runtime exports: ${actual_exports}")
 endif()

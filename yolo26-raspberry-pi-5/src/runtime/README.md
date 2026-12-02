@@ -1,32 +1,29 @@
 # Native runtime
 
-This runtime owns the fixed YOLO26n topology and execution schedule. It builds
-the model's nineteen XNNPACK graphs when a runtime instance is created.
+This is a fixed YOLO26n program tuned for the Raspberry Pi 5 CPU. Compatible
+weights may change, including the class count; supported square resolutions
+are 320, 480, 640, 800, 960, and 1280. Each instance fixes these dimensions at
+creation and builds nineteen XNNPACK graphs. It cannot load other topologies.
+
+Include `arm_runtime.h` to load a model, inspect its tensors and run inference.
+The C interface supports one input and one output, each with at most four
+dimensions. This implementation uses FP32 for both and runs synchronously on
+four CPU workers. Most intermediate tensors are FP16.
 
 ## File layout
 
-- `arm_yolo26n.h` defines the public C API.
-- `arm_yolo26n.cpp` owns the lifetime of a loaded model, its graphs, worker
-  threads, and scratch memory.
-- `model_contract.h` defines supported resolutions, tensor alignment, and
-  output dimensions.
-- `model_store.cpp` validates `model.bin` and resolves its weight slots.
-- `fixed_graph.cpp` and the `fixed_graph_*.inc` files define the backbone,
-  neck, detection, and early-projection graphs.
-- `fixed_schedule.cpp` executes the graphs and performs data movement between
-  them.
-- `fixed_memory_plan.cpp` assigns intermediate tensors to the shared
-  activation arena.
-- `preprocess.cpp` pads and converts packed RGB, BGR, or BGRX images into the
-  planar floating-point input expected by the runtime. It does not resize.
-- `projection_optimization.cpp` avoids two intermediate tensors and
-  transposes by writing two early 1x1 projections directly into the layout
-  consumed by the next graph. It is the only runtime source permitted to use
-  private XNNPACK interfaces.
-- `patches/` contains the project-owned XNNPACK and pthreadpool changes.
-- `tests/` contains the public C API behavior test.
-- `CMakeLists.txt` owns native dependency acquisition and patching,
-  compilation, testing, ABI verification, installation, and packaging.
+- `arm_runtime.h` defines the inference API. `arm_yolo26n.cpp` owns the model,
+  worker threads, graphs and scratch memory for each runtime instance.
+- `arm_yolo26n.h` and `preprocess.cpp` provide YOLO26n image preprocessing.
+- `model_contract.h` defines supported resolutions and tensor dimensions.
+  `model_store.cpp` validates the model file and locates its weights.
+- `fixed_graph.cpp` and the `fixed_graph_*.inc` files build the XNNPACK graphs.
+  `fixed_schedule.cpp` runs them and moves data between them.
+- `fixed_memory_plan.cpp` assigns intermediate tensors to the shared arena.
+  `projection_optimization.cpp` writes two early projections directly into
+  the layout the next graph consumes.
+- `CMakeLists.txt` builds, tests and packages the runtime. `patches/` holds
+  dependency patches, and `tests/` holds the public C API behavior test.
 
 ## Building
 
@@ -72,19 +69,23 @@ sequential placement calculated from their tensor sizes, with one reuse where
 more memory but avoids applying size-specific offsets to incompatible tensor
 shapes.
 
+Call `y26_native_arena_bytes(runtime)` from `arm_yolo26n.h` to get the size in
+bytes of the shared activation arena allocated for that instance.
+
 ### Runtime lifecycle and buffers
 
-`y26_native_create` copies and validates caller-provided `model.bin` bytes,
-derives tensor sizes, allocates scratch memory, creates a four-worker thread
-pool, and builds the nineteen graphs. The caller can release its byte buffer
-after creation returns. This work happens once per runtime instance; the native
-runtime does not access the filesystem.
+`arm_runtime_create(model_data, model_size, &runtime)` copies the supplied
+`model.bin` bytes and builds the graphs. You can release the bytes when it
+returns. Check the status before using the handle. For any failed API call,
+`arm_runtime_status_message` gives the reason.
 
-The public input and output buffers contain FP32 values; most intermediate
-tensors use FP16. Callers query exact byte counts from the runtime before
-calling `y26_native_execute`.
+Call `arm_runtime_get_input_info` and `arm_runtime_get_output_info` once.
+Allocate a separate buffer for each tensor using its reported byte size and
+alignment, and reuse both buffers across frames. Ordinary `malloc` satisfies
+the FP32 alignment this runtime requires. The input is planar RGB with shape
+`[1, 3, R, R]`, where `R` is the model resolution.
 
-`y26_native_execute` returns raw predictions, not final detections. Its output
+`arm_runtime_execute` returns raw predictions, not final detections. Its output
 has shape `[1, 4 + classes, positions]`; the first four channels contain
 `xywh` boxes and the remaining channels contain per-class scores. Native API
 callers must apply confidence filtering, non-maximum suppression, and any
@@ -93,7 +94,7 @@ these steps and returns final detections; the low-level Python
 `Yolo26nTensorSession` exposes the same raw output as the native API.
 
 Concurrent inference requires one instance per caller. A caller must not destroy
-an instance while a call is using it. `y26_native_destroy` releases the
+an instance while a call is using it. `arm_runtime_destroy` releases the
 complete instance.
 
 `y26_native_preprocess_image_no_resize` accepts images whose longer side

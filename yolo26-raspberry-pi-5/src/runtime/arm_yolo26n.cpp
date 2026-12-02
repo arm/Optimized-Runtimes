@@ -4,27 +4,25 @@
 #include <xnnpack.h>
 
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <new>
 
 #include "buffer_validation.h"
 #include "fixed_graph.h"
 #include "fixed_schedule.h"
 #include "model_store.h"
 
-namespace {
-
 // Owns the complete lifetime of one runtime instance. Members are declared in
 // dependency order; explicit teardown releases graph runtimes before their
 // shared workspace, threadpool, scratch buffers, and model storage disappear.
-struct NativeRuntime {
-  NativeRuntime() = default;
-  NativeRuntime(const NativeRuntime&) = delete;
-  NativeRuntime& operator=(const NativeRuntime&) = delete;
-  ~NativeRuntime() {
+struct arm_runtime {
+  arm_runtime() = default;
+  arm_runtime(const arm_runtime&) = delete;
+  arm_runtime& operator=(const arm_runtime&) = delete;
+  ~arm_runtime() {
     for (xnn_runtime_t runtime : runtimes) {
       if (runtime) xnn_delete_runtime(runtime);
     }
@@ -41,100 +39,138 @@ struct NativeRuntime {
   pthreadpool_t threadpool = nullptr;
   uint8_t* arena = nullptr;
   uint16_t* project = nullptr;
-  std::atomic<uint64_t> calls{0};
 };
+
+namespace {
 
 bool Allocate(void** output, size_t bytes) {
   return bytes != 0 && posix_memalign(output, yolo26::kTensorAlignment, bytes) == 0;
 }
 
-bool Initialize(NativeRuntime* native, const void* model_data, size_t model_size) {
+arm_runtime_status InitializationStatus(xnn_status status) {
+  if (status == xnn_status_success) return ARM_RUNTIME_OK;
+  return status == xnn_status_out_of_memory ? ARM_RUNTIME_OUT_OF_MEMORY
+                                            : ARM_RUNTIME_INITIALIZATION_FAILED;
+}
+
+arm_runtime_status Initialize(arm_runtime* runtime, const void* model_data, size_t model_size) {
   // Validate model-derived dimensions before creating any native execution
   // resources. The destructor handles every partially initialized state.
-  if (!native->model.Load(model_data, model_size) ||
-      !InitializeSchedule(native->model.resolution(), native->model.class_count(),
-                          &native->schedule) ||
-      xnn_initialize(nullptr) != xnn_status_success ||
-      xnn_create_workspace(&native->workspace) != xnn_status_success) {
-    return false;
+  if (!runtime->model.Load(model_data, model_size) ||
+      !InitializeSchedule(runtime->model.resolution(), runtime->model.class_count(),
+                          &runtime->schedule)) {
+    return ARM_RUNTIME_INVALID_MODEL;
   }
-  native->threadpool = pthreadpool_create(yolo26::kThreadCount);
-  if (!native->threadpool ||
-      pthreadpool_get_threads_count(native->threadpool) != yolo26::kThreadCount ||
-      !Allocate(reinterpret_cast<void**>(&native->arena), native->schedule.arena_bytes) ||
-      !Allocate(reinterpret_cast<void**>(&native->project), native->schedule.project_bytes)) {
-    return false;
+  const auto initialized = InitializationStatus(xnn_initialize(nullptr));
+  if (initialized != ARM_RUNTIME_OK) return initialized;
+  const auto workspace = InitializationStatus(xnn_create_workspace(&runtime->workspace));
+  if (workspace != ARM_RUNTIME_OK) return workspace;
+  runtime->threadpool = pthreadpool_create(yolo26::kThreadCount);
+  if (!runtime->threadpool ||
+      pthreadpool_get_threads_count(runtime->threadpool) != yolo26::kThreadCount) {
+    return ARM_RUNTIME_INITIALIZATION_FAILED;
+  }
+  if (!Allocate(reinterpret_cast<void**>(&runtime->arena), runtime->schedule.arena_bytes) ||
+      !Allocate(reinterpret_cast<void**>(&runtime->project), runtime->schedule.project_bytes)) {
+    return ARM_RUNTIME_OUT_OF_MEMORY;
   }
   const GraphContext graphs{
-      &native->model,
-      native->workspace,
-      native->threadpool,
-      &native->runtimes,
+      &runtime->model,
+      runtime->workspace,
+      runtime->threadpool,
+      &runtime->runtimes,
   };
-  return BuildFixedGraphs(graphs) && ConfigureFixedProjection(native->runtimes);
+  return BuildFixedGraphs(graphs) && ConfigureFixedProjection(runtime->runtimes)
+             ? ARM_RUNTIME_OK
+             : ARM_RUNTIME_INITIALIZATION_FAILED;
+}
+
+arm_runtime_tensor_info TensorInfo(const std::array<size_t, 4>& shape, uint32_t rank) {
+  arm_runtime_tensor_info info{};
+  info.dtype = ARM_RUNTIME_FP32;
+  info.rank = rank;
+  info.alignment = alignof(float);
+  size_t stride = sizeof(float);
+  for (size_t axis = rank; axis-- > 0;) {
+    info.shape[axis] = shape[axis];
+    info.byte_strides[axis] = stride;
+    stride *= shape[axis];
+  }
+  info.byte_size = stride;
+  return info;
 }
 
 }  // namespace
 
-extern "C" y26_native_runtime* y26_native_create(const void* model_data, size_t model_size) {
-  if (!model_data) return nullptr;
-  auto runtime = std::make_unique<NativeRuntime>();
-  if (!Initialize(runtime.get(), model_data, model_size)) return nullptr;
-  return reinterpret_cast<y26_native_runtime*>(runtime.release());
+extern "C" arm_runtime_status arm_runtime_create(const void* model_data, size_t model_size,
+                                                 arm_runtime** out_runtime) {
+  if (!out_runtime) return ARM_RUNTIME_INVALID_ARGUMENT;
+  *out_runtime = nullptr;
+  if (!model_data || model_size == 0) return ARM_RUNTIME_INVALID_ARGUMENT;
+  try {
+    auto runtime = std::make_unique<arm_runtime>();
+    const auto status = Initialize(runtime.get(), model_data, model_size);
+    if (status != ARM_RUNTIME_OK) return status;
+    *out_runtime = runtime.release();
+    return ARM_RUNTIME_OK;
+  } catch (const InvalidModelWeight&) {
+    return ARM_RUNTIME_INVALID_MODEL;
+  } catch (const std::bad_alloc&) {
+    return ARM_RUNTIME_OUT_OF_MEMORY;
+  } catch (...) {
+    return ARM_RUNTIME_INITIALIZATION_FAILED;
+  }
 }
 
-extern "C" y26_native_status y26_native_execute(y26_native_runtime* runtime, const float* input,
-                                                size_t input_bytes, float* output,
-                                                size_t output_bytes) {
-  auto* native = reinterpret_cast<NativeRuntime*>(runtime);
-  if (!native || !input || !output || input_bytes != native->schedule.input_bytes ||
-      output_bytes != native->schedule.output_bytes ||
+extern "C" const char* arm_runtime_status_message(arm_runtime_status status) {
+  static constexpr std::array messages{"success",
+                                       "invalid argument",
+                                       "execution failed",
+                                       "non-finite output",
+                                       "invalid or unsupported model",
+                                       "out of memory",
+                                       "runtime initialization failed"};
+  const auto index = static_cast<uint32_t>(status);
+  return index < messages.size() ? messages[index] : "unknown status";
+}
+
+extern "C" arm_runtime_status arm_runtime_get_input_info(const arm_runtime* runtime,
+                                                         arm_runtime_tensor_info* info) {
+  if (!runtime || !info) return ARM_RUNTIME_INVALID_ARGUMENT;
+  const size_t resolution = runtime->model.resolution();
+  *info = TensorInfo({1, 3, resolution, resolution}, 4);
+  return ARM_RUNTIME_OK;
+}
+
+extern "C" arm_runtime_status arm_runtime_get_output_info(const arm_runtime* runtime,
+                                                          arm_runtime_tensor_info* info) {
+  if (!runtime || !info) return ARM_RUNTIME_INVALID_ARGUMENT;
+  const size_t channels = size_t{runtime->model.class_count()} + yolo26::kBoxCoordinateChannels;
+  *info = TensorInfo({1, channels, yolo26::DetectionPositions(runtime->model.resolution()), 0}, 3);
+  return ARM_RUNTIME_OK;
+}
+
+extern "C" arm_runtime_status arm_runtime_execute(arm_runtime* runtime, const void* input,
+                                                  size_t input_bytes, void* output,
+                                                  size_t output_bytes) {
+  if (!runtime || !input || !output || input_bytes != runtime->schedule.input_bytes ||
+      output_bytes != runtime->schedule.output_bytes ||
+      reinterpret_cast<uintptr_t>(input) % alignof(float) != 0 ||
+      reinterpret_cast<uintptr_t>(output) % alignof(float) != 0 ||
       yolo26::BuffersOverlap(input, input_bytes, output, output_bytes)) {
-    return Y26_NATIVE_INVALID_ARGUMENT;
+    return ARM_RUNTIME_INVALID_ARGUMENT;
   }
-  if (!RunFixedSchedule(native->schedule, native->runtimes, native->threadpool, native->arena,
-                        native->project, input, output)) {
-    return Y26_NATIVE_EXECUTION_FAILED;
+  auto* output_values = static_cast<float*>(output);
+  if (!RunFixedSchedule(runtime->schedule, runtime->runtimes, runtime->threadpool, runtime->arena,
+                        runtime->project, static_cast<const float*>(input), output_values)) {
+    return ARM_RUNTIME_EXECUTION_FAILED;
   }
-  if (!OutputIsFinite(native->schedule, output)) return Y26_NATIVE_NONFINITE_OUTPUT;
-  ++native->calls;
-  return Y26_NATIVE_OK;
+  if (!OutputIsFinite(runtime->schedule, output_values)) return ARM_RUNTIME_NONFINITE_OUTPUT;
+  return ARM_RUNTIME_OK;
 }
 
-extern "C" void y26_native_destroy(y26_native_runtime* runtime) {
-  delete reinterpret_cast<NativeRuntime*>(runtime);
-}
+extern "C" void arm_runtime_destroy(arm_runtime* runtime) { delete runtime; }
 
-extern "C" uint64_t y26_native_calls(const y26_native_runtime* runtime) {
-  const auto* native = reinterpret_cast<const NativeRuntime*>(runtime);
-  return native ? native->calls.load() : 0;
-}
-
-extern "C" uint32_t y26_native_graphs(const y26_native_runtime* runtime) {
-  return runtime ? kGraphCount : 0;
-}
-
-extern "C" uint32_t y26_native_resolution(const y26_native_runtime* runtime) {
-  const auto* native = reinterpret_cast<const NativeRuntime*>(runtime);
-  return native ? native->model.resolution() : 0;
-}
-
-extern "C" uint32_t y26_native_class_count(const y26_native_runtime* runtime) {
-  const auto* native = reinterpret_cast<const NativeRuntime*>(runtime);
-  return native ? native->model.class_count() : 0;
-}
-
-extern "C" size_t y26_native_input_bytes(const y26_native_runtime* runtime) {
-  const auto* native = reinterpret_cast<const NativeRuntime*>(runtime);
-  return native ? native->schedule.input_bytes : 0;
-}
-
-extern "C" size_t y26_native_output_bytes(const y26_native_runtime* runtime) {
-  const auto* native = reinterpret_cast<const NativeRuntime*>(runtime);
-  return native ? native->schedule.output_bytes : 0;
-}
-
-extern "C" size_t y26_native_arena_bytes(const y26_native_runtime* runtime) {
-  const auto* native = reinterpret_cast<const NativeRuntime*>(runtime);
-  return native ? native->schedule.arena_bytes : 0;
+extern "C" size_t y26_native_arena_bytes(const arm_runtime* runtime) {
+  return runtime ? runtime->schedule.arena_bytes : 0;
 }

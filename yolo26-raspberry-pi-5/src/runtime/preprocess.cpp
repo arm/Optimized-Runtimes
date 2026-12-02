@@ -41,13 +41,13 @@ void StoreNormalized8(uint8x8_t bytes, float* output) {
 
 }  // namespace
 
-extern "C" y26_native_status y26_native_preprocess_image_no_resize(
+extern "C" arm_runtime_status y26_native_preprocess_image_no_resize(
     const uint8_t* image, size_t image_bytes, size_t height, size_t width, size_t row_stride_bytes,
     y26_native_pixel_format pixel_format, float* output, size_t output_bytes) {
   // Reject missing buffers, empty images, and output sizes that cannot contain
   // three equal float planes.
   if (!image || !output || !height || !width || output_bytes % (3 * sizeof(float))) {
-    return Y26_NATIVE_INVALID_ARGUMENT;
+    return ARM_RUNTIME_INVALID_ARGUMENT;
   }
 
   // Derive the square model resolution from the caller's output allocation.
@@ -60,7 +60,7 @@ extern "C" y26_native_status y26_native_preprocess_image_no_resize(
       width > input_size || std::max(height, width) != input_size ||
       pixel_format < Y26_NATIVE_BGR || pixel_format > Y26_NATIVE_BGRX ||
       output_bytes != 3 * input_plane * sizeof(float)) {
-    return Y26_NATIVE_INVALID_ARGUMENT;
+    return ARM_RUNTIME_INVALID_ARGUMENT;
   }
 
   // Validate the packed source layout before calculating its final byte. A row
@@ -68,16 +68,16 @@ extern "C" y26_native_status y26_native_preprocess_image_no_resize(
   const size_t pixel_stride = pixel_format == Y26_NATIVE_BGRX ? 4 : 3;
   if (width > std::numeric_limits<size_t>::max() / pixel_stride ||
       row_stride_bytes < width * pixel_stride) {
-    return Y26_NATIVE_INVALID_ARGUMENT;
+    return ARM_RUNTIME_INVALID_ARGUMENT;
   }
   const size_t final_row_bytes = width * pixel_stride;
   if ((height - 1) > (std::numeric_limits<size_t>::max() - final_row_bytes) / row_stride_bytes) {
-    return Y26_NATIVE_INVALID_ARGUMENT;
+    return ARM_RUNTIME_INVALID_ARGUMENT;
   }
   const size_t required_image_bytes = (height - 1) * row_stride_bytes + final_row_bytes;
   if (image_bytes < required_image_bytes ||
       yolo26::BuffersOverlap(image, required_image_bytes, output, output_bytes)) {
-    return Y26_NATIVE_INVALID_ARGUMENT;
+    return ARM_RUNTIME_INVALID_ARGUMENT;
   }
 
   const auto& normalized = NormalizedValues();
@@ -138,5 +138,5 @@ extern "C" y26_native_status y26_native_preprocess_image_no_resize(
       }
     }
   }
-  return Y26_NATIVE_OK;
+  return ARM_RUNTIME_OK;
 }

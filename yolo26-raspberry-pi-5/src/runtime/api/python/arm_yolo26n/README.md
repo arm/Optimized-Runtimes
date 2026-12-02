@@ -24,7 +24,7 @@ import numpy as np
 from arm_yolo26n import Yolo26nTensorSession
 
 with Yolo26nTensorSession(
-    runtime="/path/to/libarm-yolo26n.so.0",
+    runtime="/path/to/libarm-yolo26n.so.1",
     model="/path/to/converted-model",
 ) as session:
     model_input = np.random.default_rng().random(session.input_shape, dtype=np.float32)
@@ -48,7 +48,7 @@ from arm_yolo26n import DetectorConfig, Yolo26Detector
 
 config = DetectorConfig(confidence=0.25, iou=0.45)
 with Yolo26Detector(
-    runtime="/path/to/libarm-yolo26n.so.0",
+    runtime="/path/to/libarm-yolo26n.so.1",
     model="/path/to/converted-model",
     config=config,
 ) as detector:

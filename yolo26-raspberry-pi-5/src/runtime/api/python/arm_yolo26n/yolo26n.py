@@ -18,9 +18,7 @@ from .errors import Yolo26nError
 
 __all__ = ["Yolo26nTensorSession"]
 
-# The fixed topology is deliberately partitioned into nineteen XNNPACK
-# subgraphs so the native schedule can run custom work between graph segments.
-_EXPECTED_GRAPH_COUNT = 19
+_NATIVE_FP32 = 1
 _NATIVE_STATUS_OK = 0
 type _FloatArray = NDArray[np.float32]
 type _Uint8Array = NDArray[np.uint8]
@@ -43,23 +41,29 @@ _PIXEL_FORMATS = {
 }
 
 
-def _elements(shape: tuple[int, ...]) -> int:
-    result = 1
-    for extent in shape:
-        result *= extent
-    return result
+class _TensorInfo(ctypes.Structure):
+    """Layout of arm_runtime_tensor_info from arm_runtime.h."""
 
+    _fields_ = [
+        ("dtype", ctypes.c_int32),
+        ("rank", ctypes.c_uint32),
+        ("shape", ctypes.c_size_t * 4),
+        ("byte_strides", ctypes.c_size_t * 4),
+        ("byte_size", ctypes.c_size_t),
+        ("alignment", ctypes.c_size_t),
+    ]
 
-@dataclass(frozen=True, slots=True)
-class _NativeModelContract:
-    """Model facts reported by a newly created native handle."""
-
-    graph_count: int
-    resolution: int
-    class_count: int
-    input_bytes: int
-    output_bytes: int
-    calls: int
+    def validate(self, shape: tuple[int, ...]) -> None:
+        if self.rank != len(shape) or tuple(self.shape[: self.rank]) != shape:
+            raise Yolo26nError("YOLO26n runtime and model shapes disagree")
+        fp32 = np.dtype(np.float32)
+        size = fp32.itemsize
+        for axis in reversed(range(self.rank)):
+            if self.byte_strides[axis] != size:
+                raise Yolo26nError("YOLO26n runtime requires a different tensor layout")
+            size *= shape[axis]
+        if self.dtype != _NATIVE_FP32 or self.byte_size != size or self.alignment != fp32.alignment:
+            raise Yolo26nError("YOLO26n runtime requires incompatible FP32 buffers")
 
 
 class _NativeLibrary:
@@ -67,16 +71,25 @@ class _NativeLibrary:
 
     def __init__(self, path: Path) -> None:
         self._raw = ctypes.CDLL(str(path), mode=os.RTLD_NOW | os.RTLD_LOCAL)
-        self._raw.y26_native_create.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-        self._raw.y26_native_create.restype = ctypes.c_void_p
-        self._raw.y26_native_execute.argtypes = [
+        self._raw.arm_runtime_create.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        self._raw.arm_runtime_create.restype = ctypes.c_int32
+        self._raw.arm_runtime_status_message.argtypes = [ctypes.c_int32]
+        self._raw.arm_runtime_status_message.restype = ctypes.c_char_p
+        for query in (self._raw.arm_runtime_get_input_info, self._raw.arm_runtime_get_output_info):
+            query.argtypes = [ctypes.c_void_p, ctypes.POINTER(_TensorInfo)]
+            query.restype = ctypes.c_int32
+        self._raw.arm_runtime_execute.argtypes = [
             ctypes.c_void_p,
             ctypes.c_void_p,
             ctypes.c_size_t,
             ctypes.c_void_p,
             ctypes.c_size_t,
         ]
-        self._raw.y26_native_execute.restype = ctypes.c_int
+        self._raw.arm_runtime_execute.restype = ctypes.c_int32
         self._raw.y26_native_preprocess_image_no_resize.argtypes = [
             ctypes.c_void_p,
             ctypes.c_size_t,
@@ -87,74 +100,65 @@ class _NativeLibrary:
             ctypes.c_void_p,
             ctypes.c_size_t,
         ]
-        self._raw.y26_native_preprocess_image_no_resize.restype = ctypes.c_int
-        self._raw.y26_native_destroy.argtypes = [ctypes.c_void_p]
-        self._raw.y26_native_destroy.restype = None
-        self._raw.y26_native_calls.argtypes = [ctypes.c_void_p]
-        self._raw.y26_native_calls.restype = ctypes.c_uint64
-        self._raw.y26_native_graphs.argtypes = [ctypes.c_void_p]
-        self._raw.y26_native_graphs.restype = ctypes.c_uint32
-        for name in ("y26_native_resolution", "y26_native_class_count"):
-            function = getattr(self._raw, name)
-            function.argtypes = [ctypes.c_void_p]
-            function.restype = ctypes.c_uint32
-        for name in ("y26_native_input_bytes", "y26_native_output_bytes"):
-            function = getattr(self._raw, name)
-            function.argtypes = [ctypes.c_void_p]
-            function.restype = ctypes.c_size_t
+        self._raw.y26_native_preprocess_image_no_resize.restype = ctypes.c_int32
+        self._raw.arm_runtime_destroy.argtypes = [ctypes.c_void_p]
+        self._raw.arm_runtime_destroy.restype = None
+
+    def _check_status(self, status: int, operation: str) -> None:
+        if status != _NATIVE_STATUS_OK:
+            message = self._raw.arm_runtime_status_message(status).decode("ascii")
+            raise Yolo26nError(f"YOLO26n {operation} failed with status {status} ({message})")
 
     def create(self, model: bytes) -> ctypes.c_void_p:
         model_pointer = ctypes.cast(ctypes.c_char_p(model), ctypes.c_void_p)
-        return ctypes.c_void_p(self._raw.y26_native_create(model_pointer, len(model)))
+        handle = ctypes.c_void_p()
+        status = self._raw.arm_runtime_create(model_pointer, len(model), ctypes.byref(handle))
+        self._check_status(status, "runtime creation")
+        return handle
 
-    def model_contract(self, handle: ctypes.c_void_p) -> _NativeModelContract:
-        return _NativeModelContract(
-            graph_count=int(self._raw.y26_native_graphs(handle)),
-            resolution=int(self._raw.y26_native_resolution(handle)),
-            class_count=int(self._raw.y26_native_class_count(handle)),
-            input_bytes=int(self._raw.y26_native_input_bytes(handle)),
-            output_bytes=int(self._raw.y26_native_output_bytes(handle)),
-            calls=int(self._raw.y26_native_calls(handle)),
-        )
+    def validate_tensors(
+        self, handle: ctypes.c_void_p, input_shape: tuple[int, ...], output_shape: tuple[int, ...]
+    ) -> None:
+        for query, shape in (
+            (self._raw.arm_runtime_get_input_info, input_shape),
+            (self._raw.arm_runtime_get_output_info, output_shape),
+        ):
+            info = _TensorInfo()
+            self._check_status(query(handle, ctypes.byref(info)), "tensor query")
+            info.validate(shape)
 
     def execute(
         self,
         handle: ctypes.c_void_p,
         model_input: _FloatArray,
         output: _FloatArray,
-    ) -> int:
-        return int(
-            self._raw.y26_native_execute(
-                handle,
-                model_input.ctypes.data,
-                model_input.nbytes,
-                output.ctypes.data,
-                output.nbytes,
-            )
+    ) -> None:
+        status = self._raw.arm_runtime_execute(
+            handle, model_input.ctypes.data, model_input.nbytes, output.ctypes.data, output.nbytes
         )
+        self._check_status(status, "runtime execution")
 
     def preprocess_image_no_resize(
         self,
         frame: _Uint8Array,
         pixel_format: int,
         output: _FloatArray,
-    ) -> int:
+    ) -> None:
         """Invoke native preprocessing while preserving padded source rows."""
-        return int(
-            self._raw.y26_native_preprocess_image_no_resize(
-                frame.ctypes.data,
-                _image_span_bytes(frame),
-                frame.shape[0],
-                frame.shape[1],
-                frame.strides[0],
-                pixel_format,
-                output.ctypes.data,
-                output.nbytes,
-            )
+        status = self._raw.y26_native_preprocess_image_no_resize(
+            frame.ctypes.data,
+            _image_span_bytes(frame),
+            frame.shape[0],
+            frame.shape[1],
+            frame.strides[0],
+            pixel_format,
+            output.ctypes.data,
+            output.nbytes,
         )
+        self._check_status(status, "runtime preprocessing")
 
     def destroy(self, handle: ctypes.c_void_p) -> None:
-        self._raw.y26_native_destroy(handle)
+        self._raw.arm_runtime_destroy(handle)
 
 
 def _image_span_bytes(frame: _Uint8Array) -> int:
@@ -192,21 +196,7 @@ class Yolo26nTensorSession:
         try:
             self._native = _NativeLibrary(runtime_path)
             self._handle = self._native.create(model_data.model_bytes)
-            if not self._handle.value:
-                raise Yolo26nError("YOLO26n runtime rejected its exported model")
-            expected_input_bytes = 4 * _elements(self.input_shape)
-            expected_output_bytes = 4 * _elements(self.output_shape)
-            native_contract = self._native.model_contract(self._handle)
-            if (
-                native_contract.graph_count != _EXPECTED_GRAPH_COUNT
-                or native_contract.resolution != self.input_shape[2]
-                or native_contract.class_count != len(self.class_names)
-                or native_contract.input_bytes != expected_input_bytes
-                or native_contract.output_bytes != expected_output_bytes
-            ):
-                raise Yolo26nError("YOLO26n runtime and model contracts disagree")
-            if native_contract.calls != 0:
-                raise Yolo26nError("YOLO26n runtime call counter was not initialized")
+            self._native.validate_tensors(self._handle, self.input_shape, self.output_shape)
         except BaseException:
             self.close()
             raise
@@ -218,9 +208,9 @@ class Yolo26nTensorSession:
     def execute(self, tensor: _FloatArray) -> _FloatArray:
         """Execute one FP32 NCHW tensor and return the raw YOLO26n prediction.
 
-        The input must match `input_shape`. A non-contiguous array is copied
-        into contiguous storage before entering native code. The returned FP32
-        array always has `output_shape`.
+        The input must match `input_shape`. Unaligned or non-contiguous arrays
+        are copied before entering native code. The returned FP32 array always
+        has `output_shape`.
         """
         if self.closed:
             raise Yolo26nError("YOLO26n runtime is closed")
@@ -230,16 +220,15 @@ class Yolo26nTensorSession:
             raise TypeError("input array must have dtype float32")
         if tuple(tensor.shape) != self.input_shape:
             raise ValueError(f"input shape {tuple(tensor.shape)} does not match {self.input_shape}")
-        tensor = np.ascontiguousarray(tensor)
+        # Native FP32 buffers require C-contiguous storage and natural float alignment.
+        tensor = np.require(tensor, requirements=["C", "A"])
         if not self._lifecycle_lock.acquire(blocking=False):
             raise Yolo26nError("concurrent execution or close is not supported")
         try:
             if self.closed:
                 raise Yolo26nError("YOLO26n runtime is closed")
             output = np.empty(self.output_shape, dtype=np.float32)
-            status = self._native.execute(self._handle, tensor, output)
-            if status != _NATIVE_STATUS_OK:
-                raise Yolo26nError(f"YOLO26n runtime execution failed with status {status}")
+            self._native.execute(self._handle, tensor, output)
             return output
         finally:
             self._lifecycle_lock.release()
@@ -287,13 +276,11 @@ class Yolo26nTensorSession:
         try:
             if self.closed:
                 raise Yolo26nError("YOLO26n runtime is closed")
-            status = self._native.preprocess_image_no_resize(
+            self._native.preprocess_image_no_resize(
                 frame,
                 format_contract.native_value,
                 output,
             )
-            if status != _NATIVE_STATUS_OK:
-                raise Yolo26nError(f"YOLO26n runtime preprocessing failed with status {status}")
         finally:
             self._lifecycle_lock.release()
 

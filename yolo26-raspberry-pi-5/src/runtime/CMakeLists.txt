@@ -125,7 +125,7 @@ add_library(arm_yolo26n SHARED
 set_target_properties(arm_yolo26n PROPERTIES
   OUTPUT_NAME "arm-yolo26n"
   VERSION "${PROJECT_VERSION}"
-  SOVERSION 0)
+  SOVERSION 1)
 target_compile_features(arm_yolo26n PRIVATE cxx_std_17)
 target_compile_options(arm_yolo26n PRIVATE
   -march=armv8.2-a+fp16
@@ -184,7 +184,7 @@ install(TARGETS arm_yolo26n
   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
   COMPONENT runtime
   NAMELINK_COMPONENT development)
-install(FILES arm_yolo26n.h
+install(FILES arm_runtime.h arm_yolo26n.h
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
   COMPONENT development)
 install(DIRECTORY licenses/
