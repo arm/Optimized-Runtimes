@@ -127,7 +127,45 @@ make runtime
 The resulting runtime is installed under `dist/runtime/`, where the examples
 and benchmark consume it automatically.
 
+### Installing the Python API
+
+The platform wheel bundles the native library for Raspberry Pi 5 running 64-bit
+Raspberry Pi OS Trixie and Python 3.13. From the directory containing the wheel
+(`dist/packages/` after `make release`), install it in a virtual environment.
+
+```sh
+python3 -m venv .venv-runtime
+wheel=./arm_yolo26n-0.2.0-py3-none-manylinux_2_41_aarch64.whl
+.venv-runtime/bin/python -m pip install "$wheel"
+```
+
+This installs NumPy for tensor inference. For image detection with
+`Yolo26Detector`, use the same wheel if your environment already provides
+`cv2`. In a fresh environment, install the image extra to get headless OpenCV.
+
+```sh
+.venv-runtime/bin/python -m pip install "${wheel}[images]"
+```
+
+If you have local Debian packages, run the following command on the Pi from
+the directory containing the matching `.deb` files.
+
+```sh
+sudo apt install ./libarm-yolo26n1_*.deb ./python3-arm-yolo26n_*.deb
+```
+
+This installs the system Python binding, native library, NumPy, and OpenCV.
+Add `libarm-yolo26n-dev` when compiling a C or C++ client. See the
+[Python API](src/runtime/api/python/arm_yolo26n/README.md) for inference
+examples and the [Debian packaging guide](debian/README.md) to build the packages.
+
 ### Acquiring a model
+
+For the stock 640 × 640 YOLO26n model, install `arm-yolo26n-model` from an
+APT repository that carries the release. It provides the converted weights and
+class names in `/usr/share/arm-yolo26n/`. Pass that directory as `model=` to
+the Python API. The `rpicam-apps-arm-yolo26-postprocess` package installs the
+model as a dependency and already points its camera configuration there.
 
 The examples and benchmark require a YOLO26n checkpoint converted for this
 runtime. If the default model is absent, their Make targets download the pinned
@@ -147,6 +185,11 @@ The default conversion uses 640x640 input and writes the model under
 ```bash
 make model CHECKPOINT=/path/to/your-checkpoint.pt RESOLUTION=320
 ```
+
+To convert on another machine with Python 3.13, install the separate
+[converter wheel](src/converter/README.md#python-api). Copy the resulting
+`model.bin` and `manifest.json` to the same directory on the Pi, then pass that
+directory as `model=` to the Python API.
 
 ## Examples and benchmarks
 

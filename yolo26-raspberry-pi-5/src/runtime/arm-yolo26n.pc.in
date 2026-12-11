@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@arm_yolo26n_pc_prefix@
+exec_prefix=${prefix}
+libdir=${prefix}/@arm_yolo26n_pc_libdir@
+includedir=${prefix}/@arm_yolo26n_pc_includedir@
+
+Name: arm-yolo26n
+Description: Arm YOLO26n runtime for Raspberry Pi 5
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -larm-yolo26n
+Cflags: -I${includedir}

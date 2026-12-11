@@ -1,3 +1,5 @@
 --index-url https://pypi.org/simple
 
 setuptools==80.9.0
+auditwheel==6.8.2 ; sys_platform == "linux"
+patchelf==0.19.1.0 ; sys_platform == "linux"

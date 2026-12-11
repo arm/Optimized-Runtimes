@@ -1,0 +1,30 @@
+Stock Ultralytics YOLO26n model for the Arm Raspberry Pi 5 runtime
+
+Upstream model: YOLO26n
+Model copyright: Ultralytics
+Packaging copyright: 2026 Arm Limited and contributors
+Checkpoint: https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
+SHA-256: 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
+Model licence: GNU Affero General Public License version 3 (AGPL-3.0)
+Upstream licence: https://github.com/ultralytics/assets/blob/v8.4.0/LICENSE
+Full terms: /usr/share/doc/arm-yolo26n-model/AGPL-3.0
+
+Arm converted the pretrained checkpoint for 640 x 640 detection. The converter
+folds batch normalization into convolution parameters and arranges weights for
+the Pi runtime. Arm did not retrain or fine-tune the model. To reproduce the
+conversion, run make model-deb in yolo26-raspberry-pi-5/ in the matching
+Arm Optimized-Runtimes source package.
+https://github.com/arm/Optimized-Runtimes
+
+Arm supplies this third-party model as a reference for demonstrating inference
+on Arm processors. Evaluate its accuracy and suitability for your own use.
+Arm provides no warranty or support for the model.
+
+Ultralytics offers the model under AGPL-3.0 unless you have a separate written
+agreement with Ultralytics. Distribution through Arm grants no Ultralytics
+Enterprise License or other proprietary rights. You are responsible for
+complying with the licence applicable to your use. Ultralytics explains that
+AGPL-3.0 requires sharing the full source of applications using YOLO, including
+network services. For commercial products, internal tools or production
+deployments that cannot meet these obligations, obtain a separate licence
+from Ultralytics. Terms and enquiries: https://www.ultralytics.com/license.

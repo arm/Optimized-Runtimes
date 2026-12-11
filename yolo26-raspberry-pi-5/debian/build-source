@@ -1,0 +1,22 @@
+#!/bin/bash
+# Assemble this monorepo subproject and its pinned dependencies as a quilt source.
+# stdin lists repository paths, NUL-terminated and relative to this directory.
+set -euo pipefail
+inputs=$1
+output=$2
+version=$(dpkg-parsechangelog -SVersion)
+upstream=$(cat VERSION)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tree="$work/arm-yolo26n-$upstream"
+mkdir -p "$tree/vendor" "$output"
+tar -cf - --null -T - | tar -xf - -C "$tree"
+cp ../LICENSE "$tree/LICENSE"
+cp "$inputs"/{cpuinfo,fxdiv,pthreadpool,xnnpack}.tar.gz "$tree/vendor/"
+# Use the initial packaging date so later Debian revisions reproduce the same orig tarball.
+epoch=$(dpkg-parsechangelog --count -1 -S Timestamp)
+tar --sort=name --mtime="@$epoch" --mode='u+rwX,go+rX,go-w' --owner=0 --group=0 --numeric-owner \
+    --exclude=debian -cJf "$work/arm-yolo26n_${upstream}.orig.tar.xz" -C "$work" "arm-yolo26n-$upstream"
+(cd "$work" && dpkg-source --build "$tree")
+cp "$work/arm-yolo26n_${upstream}.orig.tar.xz" \
+    "$work/arm-yolo26n_${version}.debian.tar."* "$work/arm-yolo26n_${version}.dsc" "$output/"

@@ -43,42 +43,55 @@ jobs:
       - name: Unit tests
         working-directory: ${{ env.PROJECT_DIR }}
         run: make test-unit
-      - name: Download supported converter fixture
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          mkdir -p build/ci
-          curl --fail --location --output build/ci/yolo26n.pt \
-            https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
-          echo '9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef  build/ci/yolo26n.pt' \
-            | sha256sum --check
       - name: Check model conversion
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          make model-check \
-            CHECKPOINT=build/ci/yolo26n.pt \
-            RESOLUTION=640
+        run: make model-check
       - name: Export supported models
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           for resolution in 320 480 640 800 960 1280; do
-            make model \
-              CHECKPOINT=build/ci/yolo26n.pt \
-              RESOLUTION="$resolution"
+            make model RESOLUTION="$resolution"
           done
       - name: Native and end-to-end tests and release packages
         working-directory: ${{ env.PROJECT_DIR }}
+        run: make test-native test-end-to-end release model-deb
+      - name: Verify installed Python release packages
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          make test-native test-end-to-end release CHECKPOINT=build/ci/yolo26n.pt
+          bash tests/check_release_wheels.sh dist/models/yolo26n-320
       - name: Retain main build packages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: main-build-${{ github.sha }}
           path: |
+            ${{ env.PROJECT_DIR }}/dist/packages/arm_yolo26n-*-py3-none-manylinux_2_41_aarch64.whl
+            ${{ env.PROJECT_DIR }}/dist/packages/arm_yolo26n_converter-*-py3-none-any.whl
             ${{ env.PROJECT_DIR }}/dist/packages/arm-yolo26n-*-rpi5-trixie-arm64.tar.gz
             ${{ env.PROJECT_DIR }}/dist/packages/arm-yolo26n-*-rpi5-trixie-arm64.tar.gz.sha256
             ${{ env.PROJECT_DIR }}/dist/packages/arm-yolo26n-*-rpi5-trixie-arm64-dev.tar.gz
             ${{ env.PROJECT_DIR }}/dist/packages/arm-yolo26n-*-rpi5-trixie-arm64-dev.tar.gz.sha256
+            ${{ env.PROJECT_DIR }}/dist/packages/arm-yolo26n-model_*_all.deb
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  debian:
+    name: Build and test Debian packages
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Rebuild offline and test installed packages
+        working-directory: yolo26-raspberry-pi-5
+        run: make test-debian
+      - name: Retain the tested Debian runtime
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-debian-${{ github.sha }}
+          path: yolo26-raspberry-pi-5/build/debian-test/libarm-yolo26n1_*_arm64.deb
           if-no-files-found: error
           retention-days: 30
           compression-level: 0

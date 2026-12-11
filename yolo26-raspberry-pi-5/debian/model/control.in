@@ -1,0 +1,11 @@
+Package: arm-yolo26n-model
+Version: @MODEL_VERSION@
+Architecture: all
+Section: misc
+Priority: optional
+Maintainer: Taylor Watson <Taylor.Watson@arm.com>
+Depends: libarm-yolo26n1 (>= @RUNTIME_VERSION@)
+Breaks: arm-yolo26n-models
+Replaces: arm-yolo26n-models
+Description: Stock 640-pixel Ultralytics YOLO26n model for the Arm Raspberry Pi 5 runtime
+ Converted COCO detection weights and class names for 640 x 640 inference.
