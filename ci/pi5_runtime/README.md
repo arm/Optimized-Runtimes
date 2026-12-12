@@ -34,7 +34,8 @@ transport. Neither starts a separate SSH installation or measurement.
 
 For each revision, the queued attempt creates a scratch virtual environment,
 installs the pinned offline wheel bundle and packaged runtime API, and calls the
-repository benchmark entry point three times in fresh processes. Each run uses
+repository benchmark entry point three times in fresh processes. Installation
+uses the benchmark's existing `patch.sh` with offline inputs. Each run uses
 the selected 640-pixel model, batch one, four native workers and the same pinned
 128-image dataset. The existing evidence recorder captures accuracy, stage
 timings, runtime/model identities and host observations. The report compares
@@ -67,8 +68,10 @@ queue-based comparison are separate deployment steps. The platform's
 lists them. The first reference build must contain the artifact-retention
 steps; rerunning a historical workflow without those steps cannot supply it.
 
-Run behavior tests with `PYTHONPATH=ci python -m pytest ci/pi5_runtime/tests`.
-Tests exercise artifact submission, scratch installation, the existing
-benchmark/recorder and comparison, substituting external services and expensive
-ML execution. A live queued run is still required before declaring activation
-complete.
+The build workflow runs behavior tests for artifact submission, scratch
+installation, the existing benchmark/recorder and comparison. External services
+and expensive ML execution are substituted. Run them locally with
+`PYTHONPATH=ci python -m pytest ci/pi5_runtime/tests`. Two cross-repository tests
+also need the platform's `src/` directory on `PYTHONPATH`; without it, pytest
+reports those tests as skipped. A live queued run is still required before
+declaring activation complete.

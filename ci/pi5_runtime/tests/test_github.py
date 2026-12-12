@@ -3,11 +3,9 @@
 import hashlib
 import io
 import json
-from urllib.request import Request
 import zipfile
 
 import pytest
-
 from pi5_runtime import github
 
 
@@ -91,7 +89,7 @@ def test_only_maintainers_can_start_or_rerun_the_default_branch_workflow():
     github.authorize(env, lambda path: {"role_name": "admin"})
     for denied in ("maintainer", "rerunner"):
         with pytest.raises(PermissionError):
-            github.authorize(env, lambda path: {"role_name": "write" if f"/{denied}/" in path else "maintain"})
+            github.authorize(env, lambda path, denied=denied: {"role_name": "write" if f"/{denied}/" in path else "maintain"})
     for key, value in (("GITHUB_REF", "refs/heads/feature"), ("GITHUB_EVENT_NAME", "pull_request"),
                        ("GITHUB_REPOSITORY_ID", "1")):
         with pytest.raises(ValueError):
@@ -167,14 +165,6 @@ def test_missing_or_mismatched_artifact_cannot_be_submitted(tmp_path, failure):
         github.submission(S3(), CONFIG, environment(), tmp_path, api=service.api, downloader=service.download)
 
 
-def test_artifact_storage_redirect_does_not_receive_github_token():
-    request = Request("https://api.github.com/artifact", headers={"Authorization": "Bearer test-token"})
-    redirected = github.ArtifactRedirect().redirect_request(request, None, 302, "Found", {}, "https://storage.example/file")
-    assert not redirected.has_header("Authorization")
-    with pytest.raises(ValueError, match="HTTPS"):
-        github.ArtifactRedirect().redirect_request(request, None, 302, "Found", {}, "http://storage.example/file")
-
-
 def test_completed_cloud_result_publishes_workload_report_without_editing_repo(tmp_path):
     s3 = S3()
     root = github.PREFIX + "pi5-gh-123/"
@@ -186,9 +176,6 @@ def test_completed_cloud_result_publishes_workload_report_without_editing_repo(t
     ref = github.publish(s3, "records", root + "comparison.json", path, "application/json")
     path.write_bytes(github.canonical({"status": "completed", "comparison": ref}))
 
-    def complete():
-        github.publish(s3, "records", root + "attempts/2/result.json", path, "application/json")
-
     class ECS:
         def run_task(self, **args):
             assert args["taskDefinition"] == "reviewed:7"
@@ -196,12 +183,15 @@ def test_completed_cloud_result_publishes_workload_report_without_editing_repo(t
             assert command[-2:] == ["--attempt", "2"]
             return {"tasks": [{"taskArn": "task"}]}
 
-        def describe_tasks(self, **args):
-            return {"tasks": [{"lastStatus": "RUNNING"}]}
+        def get_waiter(self, name):
+            assert name == "tasks_stopped"
+            return self
+
+        def wait(self, **args):
+            github.publish(s3, "records", root + "attempts/2/result.json", path, "application/json")
 
     request_ref = {"uri": "s3://records/" + root + "request.json", "version_id": "v1", "sha256": "d" * 64, "bytes": 1}
-    # A missing result must keep polling despite missing GET returning 403.
-    actual, result_ref = github.watch(ECS(), s3, config, {"run_id": "pi5-gh-123"}, request_ref, 2, wait=complete)
+    actual, result_ref = github.watch(ECS(), s3, config, {"run_id": "pi5-gh-123"}, request_ref, 2)
     text = github.summary(actual, result_ref)
     assert text.startswith(report["report_markdown"]) and "versionId=v1" in text
     assert list(tmp_path.iterdir()) == [path]

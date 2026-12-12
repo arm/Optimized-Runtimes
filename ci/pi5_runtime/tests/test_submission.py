@@ -3,10 +3,8 @@
 import copy
 import hashlib
 import io
-import json
 
 import pytest
-
 from pi5_runtime import controller
 
 
@@ -27,20 +25,13 @@ def submission():
                    for role, character, run, artifact in (("baseline", "a", "111", 1001), ("candidate", "b", "222", 1002))}}
 
 
-def test_preparation_passes_original_build_zip_refs_without_build_or_candidate_execution(tmp_path):
-    request = submission()
-    prepared = controller.prepare(object(), request,
-        {"artifacts_bucket": "artifacts", "records_bucket": "records", "inputs": request["inputs"]}, tmp_path)
-    assert prepared["packages"] == request["packages"]
-    assert prepared["builds"] == request["builds"]
-    assert not list(tmp_path.iterdir())
-
-
-def test_workload_imports_original_zip_unchanged_through_real_platform_input_validation(tmp_path):
+def test_workload_imports_original_zip_unchanged_through_real_platform_input_validation():
     """Only versioned S3 is substituted; publication/download/schema code is real."""
+    pytest.importorskip("loominfra", reason="requires the platform checkout on PYTHONPATH")
+    from urllib.parse import urlsplit
+
     from loominfra.execution.workload_inputs import load_workload_inputs
     from loominfra.mobile_ngp_source_builder import _read_exact_json
-    from urllib.parse import urlsplit
 
     class S3:
         def __init__(self):
@@ -57,8 +48,7 @@ def test_workload_imports_original_zip_unchanged_through_real_platform_input_val
             return {"Body": io.BytesIO(body), "ContentLength": len(body), "Metadata": metadata, "VersionId": VersionId}
 
     s3 = S3()
-    request = controller.prepare(object(), submission(),
-        {"artifacts_bucket": "artifacts", "records_bucket": "records"}, tmp_path)
+    request = {**submission(), "artifacts_bucket": "artifacts", "records_bucket": "records"}
     original = b'original GitHub ZIP bytes; not repackaged'
     digest = hashlib.sha256(original).hexdigest()
     key = "runtime-comparisons/v1/github/1380346866/pi5-gh-123/inputs/candidate.zip"
@@ -67,16 +57,14 @@ def test_workload_imports_original_zip_unchanged_through_real_platform_input_val
     original_ref = copy.deepcopy(request["packages"]["candidate"])
     reference = controller.make_workload(s3, request["run_id"], "candidate", request)
     document = _read_exact_json(s3, controller.exact(reference))
-    _, inputs = load_workload_inputs(controller.canonical(document), artifacts_bucket="artifacts")
+    parameters, inputs = load_workload_inputs(controller.canonical(document), artifacts_bucket="artifacts")
     package = next(item for item in inputs if item["media_type"] == controller.PACKAGE_TYPE)
     assert package["uri"] == f"s3://artifacts/sha256/{digest[:2]}/{digest}"
     assert s3.objects["artifacts", urlsplit(package["uri"]).path[1:], package["version_id"]][0] == original
     assert request["packages"]["candidate"] == original_ref
-    contract_ref = next(item for item in inputs if item["media_type"] == controller.CONTRACT_TYPE)
-    contract = _read_exact_json(s3, controller.exact(contract_ref))
-    assert contract["build"] == request["builds"]["candidate"]
-    assert contract["benchmark_repetitions"] == 3
-    assert len(inputs) == 5
+    assert parameters["build"] == request["builds"]["candidate"]
+    assert parameters["checkpoint_sha256"] == request["inputs"]["checkpoint"]["sha256"]
+    assert len(inputs) == 3
 
 
 def comparison_results(request):
@@ -98,7 +86,7 @@ def comparison_results(request):
     return results
 
 
-def test_comparison_reports_latency_accuracy_and_real_dataset_identity_without_claiming_acceptance():
+def test_comparison_reports_latency_accuracy_context_and_original_evidence():
     request = submission()
     results = comparison_results(request)
     original = copy.deepcopy(results)
@@ -120,7 +108,7 @@ def test_comparison_reports_latency_accuracy_and_real_dataset_identity_without_c
     assert report["evidence"]["candidate"]["event"] == results["candidate"]["event"]
 
 
-@pytest.mark.parametrize("changed", ["environment", "dataset", "revision", "images", "latency"])
+@pytest.mark.parametrize("changed", ["environment", "dataset", "revision", "samples", "images", "accuracy", "latency"])
 def test_comparison_rejects_incomparable_or_invalid_measurements(changed):
     request = submission()
     results = comparison_results(request)
@@ -131,8 +119,12 @@ def test_comparison_rejects_incomparable_or_invalid_measurements(changed):
         value["dataset"]["artifact_sha256"] = "d" * 64
     elif changed == "revision":
         value["source_revision"] = "d" * 40
+    elif changed == "samples":
+        value["samples"].pop()
     elif changed == "images":
         value["samples"][1]["metrics"]["images"] = 127
+    elif changed == "accuracy":
+        value["samples"][1]["metrics"]["accuracy"]["mAP"] = float("nan")
     else:
         value["samples"][1]["metrics"]["speed"]["inference"] = float("nan")
     with pytest.raises(ValueError):

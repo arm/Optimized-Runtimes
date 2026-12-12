@@ -6,15 +6,12 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
-import shutil
+import subprocess
 import tempfile
-import time
-from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import zipfile
-
+from pathlib import Path
+from urllib.parse import quote, urlencode, urlsplit
 
 REPOSITORY = "arm/Optimized-Runtimes"
 REPOSITORY_ID = "1380346866"
@@ -32,12 +29,7 @@ def sha256(path):
 
 
 def github(path):
-    request = Request("https://api.github.com/" + path, headers={
-        "Authorization": "Bearer " + os.environ["GH_TOKEN"],
-        "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urlopen(request, timeout=60) as response:
-        return json.load(response)
+    return json.loads(subprocess.check_output(["gh", "api", path], timeout=60))
 
 
 def authorize(environ=os.environ, api=github):
@@ -92,22 +84,10 @@ def publish(s3, bucket, key, path, media_type):
     return {"uri": f"s3://{bucket}/{key}", "version_id": version, "sha256": digest, "bytes": size}
 
 
-class ArtifactRedirect(HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, url):
-        if urlsplit(url).scheme != "https":
-            raise ValueError("GitHub artifact download redirected outside HTTPS")
-        redirected = super().redirect_request(request, response, code, message, headers, url)
-        if urlsplit(url).netloc != urlsplit(request.full_url).netloc:
-            redirected.remove_header("Authorization")
-        return redirected
-
-
 def download(artifact_id, destination):
-    request = Request(f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip",
-                      headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
-                               "Accept": "application/vnd.github+json"})
-    with build_opener(ArtifactRedirect()).open(request, timeout=120) as response, destination.open("xb") as body:
-        shutil.copyfileobj(response, body)
+    with destination.open("xb") as body:
+        subprocess.run(["gh", "api", f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip"],
+                       stdout=body, check=True, timeout=120)
 
 
 def build_package(api, downloader, run_id, role, workflow_id, destination):
@@ -118,17 +98,12 @@ def build_package(api, downloader, run_id, role, workflow_id, destination):
             or (role == "baseline" and run["head_branch"] != "main")):
         raise ValueError(f"{role.title()} must be a successful {'PR' if role == 'candidate' else 'main'} build from the existing build workflow")
     name = f"pi5-benchmark-{run_id}-{run['run_attempt']}"
-    matches = []
-    page = 1
-    while True:
-        listing = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100&page={page}")
-        matches.extend(item for item in listing["artifacts"] if item["name"] == name)
-        if page * 100 >= listing["total_count"]:
-            break
-        page += 1
-    if len(matches) != 1 or matches[0]["expired"]:
+    listing = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?name={name}")
+    if listing["total_count"] != 1 or listing["artifacts"][0]["expired"]:
         raise ValueError(f"{role.title()} benchmark artifact is missing or expired; rerun the normal build")
-    artifact = matches[0]
+    artifact = listing["artifacts"][0]
+    if artifact["name"] != name:
+        raise ValueError("GitHub returned a different build artifact")
     digest = artifact.get("digest", "")
     if not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
         raise ValueError("GitHub artifact has no SHA-256 digest")
@@ -185,7 +160,7 @@ def submission(s3, config, environ, directory, *, api=github, downloader=downloa
     return request, publish(s3, config["records_bucket"], root + "request.json", path, "application/json")
 
 
-def watch(ecs, s3, config, request, reference, attempt, *, wait=lambda: time.sleep(20)):
+def watch(ecs, s3, config, request, reference, attempt):
     parsed = urlsplit(reference["uri"])
     command = ["--request-bucket", parsed.netloc, "--request-key", parsed.path[1:],
         "--request-version-id", reference["version_id"], "--request-sha256", reference["sha256"],
@@ -197,30 +172,23 @@ def watch(ecs, s3, config, request, reference, attempt, *, wait=lambda: time.sle
         overrides={"containerOverrides": [{"name": config["container_name"], "command": command}]})
     if started.get("failures") or len(started.get("tasks", [])) != 1:
         raise RuntimeError("Comparison controller did not start")
-    arn = started["tasks"][0]["taskArn"]
+    ecs.get_waiter("tasks_stopped").wait(cluster=config["cluster_arn"],
+        tasks=[started["tasks"][0]["taskArn"]], WaiterConfig={"Delay": 20, "MaxAttempts": 1080})
     key = PREFIX + request["run_id"] + f"/attempts/{attempt}/result.json"
-    while True:
-        result = stored(s3, config["records_bucket"], key)
-        if result is not None:
-            outcome, _ = result
-            if outcome["status"] != "completed":
-                raise RuntimeError(f"Comparison failed ({outcome.get('error_type', 'unknown')}); inspect {config['log_group']}")
-            ref = outcome["comparison"]
-            location = urlsplit(ref["uri"])
-            if location.netloc != config["records_bucket"] or location.path[1:] != PREFIX + request["run_id"] + "/comparison.json":
-                raise ValueError("Controller returned a result outside this comparison")
-            report, actual = stored(s3, location.netloc, location.path[1:], version=ref["version_id"])
-            if actual != ref:
-                raise ValueError("Comparison result differs from its exact reference")
-            return report, ref
-        status = ecs.describe_tasks(cluster=config["cluster_arn"], tasks=[arn])
-        if status.get("failures") or len(status.get("tasks", [])) != 1:
-            raise RuntimeError("Controller status is unknown; do not submit a replacement comparison")
-        if status["tasks"][0]["lastStatus"] == "STOPPED":
-            # Re-read after STOPPED: the result can be published between the two calls.
-            if stored(s3, config["records_bucket"], key) is None:
-                raise RuntimeError(f"Controller stopped without a result; inspect {config['log_group']}")
-        wait()
+    result = stored(s3, config["records_bucket"], key)
+    if result is None:
+        raise RuntimeError(f"Controller stopped without a result; inspect {config['log_group']}")
+    outcome, _ = result
+    if outcome["status"] != "completed":
+        raise RuntimeError(f"Comparison failed ({outcome.get('error_type', 'unknown')}); inspect {config['log_group']}")
+    ref = outcome["comparison"]
+    location = urlsplit(ref["uri"])
+    if location.netloc != config["records_bucket"] or location.path[1:] != PREFIX + request["run_id"] + "/comparison.json":
+        raise ValueError("Controller returned a result outside this comparison")
+    report, actual = stored(s3, location.netloc, location.path[1:], version=ref["version_id"])
+    if actual != ref:
+        raise ValueError("Comparison result differs from its exact reference")
+    return report, ref
 
 
 def summary(report, reference):

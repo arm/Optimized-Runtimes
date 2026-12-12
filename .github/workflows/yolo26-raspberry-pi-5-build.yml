@@ -43,6 +43,9 @@ jobs:
       - name: Unit tests
         working-directory: ${{ env.PROJECT_DIR }}
         run: make test-unit
+      - name: Queued comparison behavior tests
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: PYTHONPATH=../ci .venv/bin/python -m pytest ../ci/pi5_runtime/tests
       - name: Download supported converter fixture
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
