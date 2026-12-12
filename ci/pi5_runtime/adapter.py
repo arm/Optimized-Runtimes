@@ -18,12 +18,13 @@ from loominfra.targets.pi5.session import load_session
 PLUGIN = "benchmarks/yolo26-runtime-regression/v1"
 MEASUREMENT_TYPE = "application/vnd.arm.loom.pi5-runtime-regression+json"
 RUNNER = Path(__file__).with_name("target_runner.py")
+BENCHMARKS = RUNNER.parents[2] / "yolo26-raspberry-pi-5/benchmarks"
 TARGET_ID = "raspberry-pi-5/v1"
 INPUT_SUFFIXES = {
     "application/octet-stream": ".pt",
     "application/vnd.arm.loom.coco128+tar": ".tar",
     "application/vnd.arm.loom.yolo26-benchmark+json": ".json",
-    "application/vnd.arm.loom.pi5-candidate+tar": ".tar.gz",
+    "application/vnd.arm.optimized-runtimes.ci-build+zip": ".zip",
     "application/vnd.arm.loom.pi5-runtime-environment+tar": ".tar.gz",
 }
 CONTRACT_TYPE = "application/vnd.arm.loom.yolo26-benchmark+json"
@@ -90,6 +91,13 @@ def execute(task, lease, inputs, output_directory):
             with tempfile.TemporaryDirectory(prefix="program-", dir=output) as temporary:
                 source_root = Path(temporary).resolve()
                 shutil.copyfile(RUNNER, source_root / "target_runner.py")
+                for name in ("__init__.py", "ultralytics/benchmark.py",
+                             "ultralytics/arm_yolo26n_pi5_backend.py",
+                             "ultralytics/patches/ultralytics-8.4.108-arm-yolo26-pi5.patch",
+                             "reporting/__init__.py", "reporting/record_benchmark.py", "reporting/host_metrics.py"):
+                    target = source_root / "benchmarks" / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(BENCHMARKS / name, target)
                 program = transport.PythonProgram(session["python"], source_root,
                                                   "target_runner", "run", INPUT_SUFFIXES)
                 receipt = transport.run(session, context, inputs, output,

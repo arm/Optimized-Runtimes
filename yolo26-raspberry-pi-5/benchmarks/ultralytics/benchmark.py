@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,6 +63,14 @@ def _main() -> None:
     parser.add_argument("--venv", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument(
+        "--structured-metrics",
+        action="store_true",
+        help="retain returned Ultralytics metrics in results.json",
+    )
+    parser.add_argument(
+        "--threads", type=int, default=4, help="CPU threads for structured validation (default: 4)"
+    )
     parser.add_argument("yolo_arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
@@ -97,12 +106,25 @@ def _main() -> None:
             + "\n",
             encoding="utf-8",
         )
+        command = _yolo_command(yolo, descriptor, args.data, resolution, extra_arguments)
+        metrics_path = Path(temporary) / "metrics.json" if args.structured_metrics else None
+        if metrics_path is not None:
+            command = [
+                str(args.venv.expanduser().resolve() / "bin/python"),
+                "-m",
+                "benchmarks.ultralytics.benchmark",
+                "--metrics-child",
+                str(metrics_path),
+                str(args.threads),
+                *command[1:],
+            ]
         return_code = record_benchmark(
             args.output_dir.expanduser().resolve(),
             runtime,
             manifest,
             args.revision,
-            _yolo_command(yolo, descriptor, args.data, resolution, extra_arguments),
+            command,
+            metrics_path=metrics_path,
         )
 
     print(f"benchmark evidence: {args.output_dir.expanduser().resolve()}")
@@ -110,8 +132,44 @@ def _main() -> None:
         raise SystemExit(return_code)
 
 
+def _metrics_child(output: Path, threads: int, arguments: Sequence[str]) -> None:
+    """Use the same validation entry point, retaining its returned metrics."""
+    import torch
+    import ultralytics
+    from ultralytics import YOLO
+    from ultralytics.cfg import parse_key_value_pair
+
+    if threads < 1:
+        raise ValueError("CPU thread count must be positive")
+    overrides = dict(parse_key_value_pair(argument) for argument in arguments if argument != "val")
+    model = YOLO(overrides.pop("model"), task=overrides.pop("task"))
+    images: list[int] = []
+    model.add_callback("on_val_start", lambda _: torch.set_num_threads(threads))
+    model.add_callback("on_val_end", lambda validator: images.append(int(validator.seen)))
+    metrics = model.val(**overrides)
+    output.write_text(
+        json.dumps(
+            {
+                "ultralytics_version": ultralytics.__version__,
+                "threads": threads,
+                "images": images[0],
+                "instances": int(metrics.nt_per_class.sum()),
+                "accuracy": {str(key): float(value) for key, value in metrics.results_dict.items()},
+                "speed": {str(key): float(value) for key, value in metrics.speed.items()},
+                "arguments": list(arguments),
+            },
+            allow_nan=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
 if __name__ == "__main__":
     try:
-        _main()
+        if sys.argv[1:2] == ["--metrics-child"]:
+            _metrics_child(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4:])
+        else:
+            _main()
     except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as error:
         raise SystemExit(f"error: {error}") from None

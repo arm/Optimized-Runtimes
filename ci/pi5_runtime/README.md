@@ -1,99 +1,74 @@
 # Raspberry Pi runtime comparison
 
-This test compares two YOLO26n runtime commits on the Raspberry Pi 5. It lets a
-maintainer check an unmerged change against a selected baseline. It reports
-inference latency, accuracy differences, native-test outcomes and the files
-needed to inspect the results.
+A maintainer can measure a pull request's YOLO26n runtime against a main-branch
+reference on the Raspberry Pi 5. The comparison uses packages from successful
+[repository builds](../../.github/workflows/yolo26-raspberry-pi-5-build.yml), runs
+the [existing benchmark](../../yolo26-raspberry-pi-5/benchmarks/ultralytics/README.md)
+through the Pi work queue, and publishes a performance-review report.
 
-The manual GitHub workflow accepts a candidate commit, branch or tag and an
-optional baseline. The baseline defaults to the candidate's first parent.
-Both become full commit SHAs before submission. Only a maintainer can submit
-the AWS work. The workflow and these test tools come from the trusted default
-branch; the selected candidate supplies runtime source, not AWS controller code.
+## Start a comparison
 
-## Responsibilities
+In GitHub Actions, open **Compare YOLO26n on Raspberry Pi 5** on `main`.
+Supply the Actions run IDs of a successful PR build and a successful main build.
+Both must have retained benchmark artifacts. A missing or expired artifact
+requires a normal build with the artifact-retention steps; the comparison does
+not build arbitrary revisions. Only users with Maintain or Admin permission
+can submit or rerun device work. Ordinary PR builds do not reserve the Pi.
 
-This directory owns YOLO26n build and measurement policy. The
-[platform repository](https://gitlab-iac.arm.com/loom/iac) owns AWS submission,
-build supervision, the Pi work queue, target access, retries and stored results.
-The workload adapter uses that platform's existing queued Python-program
-interface. It does not introduce a separate Pi worker or direct SSH setup step.
+The workflow checks the build runs, downloads their original artifact ZIPs and
+checks their GitHub digests. Each ZIP contains the normal release packages, the
+640-pixel exported model and metadata identifying the actual checked-out commit.
+A PR build can test a merge commit rather than its branch head; the report
+identifies the commit actually built. Selected binaries never execute in the
+AWS-authorized submission job. That job uses short-lived GitHub OIDC credentials
+to upload inputs and start the cloud controller.
 
-`source_prepare.py` copies the selected source archive, the fixed checkpoint
-and the trusted build scripts into a build input. It does not execute candidate
-code or interpret its dependency declarations. `controller.py` declares the
-build requests and benchmark inputs, then compares the returned measurements.
-The platform installs that controller module in its reviewed cloud image.
+## Measurement and ownership
 
-## Native build
+This repository owns builds, benchmark settings and result interpretation.
+The [platform](https://gitlab-iac.arm.com/loom/iac) owns the Fargate controller,
+queue consumer, target admission and transport. `controller.py` prepares the
+workload manifest and compares returned measurements. `adapter.py` supplies the
+target runner and reviewed benchmark modules to the existing Python-program
+transport. Neither starts a separate SSH installation or measurement.
 
-CMake owns the runtime's native dependencies, patches and compilation. Each
-selected commit's `src/runtime/CMakeLists.txt` remains the authority for them.
-The trusted `package_build.py` recipe uses the platform's existing package
-builder for source validation, container supervision and output publication.
-The platform provisions a separate CodeBuild project for these comparisons,
-with public download access; the campaign build project's network rules stay
-unchanged. The project starts an ephemeral host with two container stages:
+For each revision, the queued attempt creates a scratch virtual environment,
+installs the pinned offline wheel bundle and packaged runtime API, and calls the
+repository benchmark entry point three times in fresh processes. Each run uses
+the selected 640-pixel model, batch one, four native workers and the same pinned
+128-image dataset. The existing evidence recorder captures accuracy, stage
+timings, runtime/model identities and host observations. The report compares
+the median inference time and accuracy across the three runs for each revision.
+The successful GitHub builds supply their existing qualification-test results.
 
-1. `configure.sh` runs CMake in a container with public download access. This
-   lets CMake fetch and patch its declared dependencies without a second
-   dependency downloader or patch list in the submission code.
-2. `build.sh` uses the retained CMake build directory to compile without a
-   network. It packages the runtime, the checks available in that revision,
-   and converted models for the six supported input sizes.
+The runner records host conditions; it does not change governor, swap or
+page-cache policy. Logs, measurements and cleanup evidence return through the
+queue before target admission is released.
 
-Neither container receives AWS credentials, the Docker socket or writable host
-source files. They run as an unprivileged user with dropped capabilities and a
-read-only root filesystem. The preparation container has its own Docker
-network. Host firewall rules block metadata, private-network and host access;
-they permit public HTTPS and DNS through `1.1.1.1` or `1.0.0.1`. IPv6 is
-disabled in the containers as well as on the Docker network.
-Preparation stops if these rules cannot be installed. The recipe removes its
-network and rules after the supervised containers stop. If Docker cannot remove
-the network, its firewall guards stay installed until the ephemeral build host
-is torn down.
+## Reports
 
-The build identity includes the exact source package, build recipes and inner
-and outer builder images. An unchanged identity can reuse a successful native
-package. A changed source or recipe requires a different build identity.
+The comparison follows the repository's
+[performance-report format](../../yolo26-raspberry-pi-5/benchmarks/reporting/performance-report-template.md).
+GitHub's run summary includes both build links and the report, with links to
+the saved evidence. Files remain in the existing S3 artifact and records
+buckets. A rerun resumes the original comparison rather than selecting new
+builds. Execution completion is separate from a reviewer's acceptance of the
+measured change.
 
-## Queued measurement
+No run edits `benchmarks/reporting/baseline.md` or commits results to the
+repository. Updating the accepted baseline remains part of release review.
 
-`adapter.py` submits `target_runner.py` through the existing Pi transport. All
-target setup, checks and measurements run within that queued attempt.
+## Activation and validation
 
-The controller declares one fixed dataset, checkpoint and Python wheel bundle
-for both revisions. The target runner creates a fresh scratch virtual
-environment and installs those wheels with offline, hash-checked pip. It does
-not inherit a campaign environment or install packages on the host. A private
-copy of the pinned Ultralytics package receives the runtime backend patch and
-removes its unused plotting-font download. Installed packages stay unchanged.
+The workflow requires the reviewed platform deployment and the repository
+Actions variable `LOOM_PI5_RUNTIME_COMPARISON`; provisioning and the first
+queue-based comparison are separate deployment steps. The platform's
+[deployment guide](https://gitlab-iac.arm.com/loom/iac/-/blob/main/docs/operations/github-runtime-comparisons.md)
+lists them. The first reference build must contain the artifact-retention
+steps; rerunning a historical workflow without those steps cannot supply it.
 
-For each revision, the runner executes its packaged checks and three
-fresh-process Ultralytics validations over all 128 COCO images, at 640 pixels,
-batch size one and four CPU threads. The report compares the median inference
-time from those three validations and the accuracy metrics from the same runs.
-It preserves raw samples, logs, package identities and target observations.
-Missing revision-specific checks are identified explicitly. Completion, check
-outcomes and accuracy changes are separate results; this test does not impose
-a new regression threshold.
-
-The runner does not change governors, swap or page-cache policy. The platform
-collects evidence and removes attempt scratch before releasing Pi admission.
-
-## Validation and activation
-
-Run the local workload behavior tests with:
-
-```sh
-PYTHONPATH=ci python -m pytest ci/pi5_runtime/tests
-```
-
-They exercise source staging, real scratch virtual
-environments, offline pip, patching, child execution and comparison. Small
-fixtures replace the expensive native runtime and third-party ML computations.
-
-Cloud activation has not been performed. Before enabling the workflow, deploy
-the reviewed images, adapter binding and Terraform configuration; verify the
-preparation container's permitted downloads and blocked metadata/private
-access; then complete a GitHub-triggered comparison through the Pi queue.
+Run behavior tests with `PYTHONPATH=ci python -m pytest ci/pi5_runtime/tests`.
+Tests exercise artifact submission, scratch installation, the existing
+benchmark/recorder and comparison, substituting external services and expensive
+ML execution. A live queued run is still required before declaring activation
+complete.

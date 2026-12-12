@@ -8,16 +8,27 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import time
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+import zipfile
 
-from .source_prepare import REPOSITORY, canonical, prepare, sha256
 
-
+REPOSITORY = "arm/Optimized-Runtimes"
 REPOSITORY_ID = "1380346866"
 PREFIX = f"runtime-comparisons/v1/github/{REPOSITORY_ID}/"
+BUILD_WORKFLOW = "yolo26-raspberry-pi-5-build.yml"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sha256(path):
+    with path.open("rb") as body:
+        return hashlib.file_digest(body, "sha256").hexdigest()
 
 
 def github(path):
@@ -82,50 +93,94 @@ def publish(s3, bucket, key, path, media_type):
     return {"uri": f"s3://{bucket}/{key}", "version_id": version, "sha256": digest, "bytes": size}
 
 
-def selected(api, ref):
-    commit = api(f"repos/{REPOSITORY}/commits/{quote(ref, safe='')}")
-    if re.fullmatch(r"[0-9a-f]{40}", commit["sha"]) is None:
-        raise ValueError("GitHub did not resolve a full commit SHA")
-    return commit
+class ArtifactRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, url):
+        if urlsplit(url).scheme != "https":
+            raise ValueError("GitHub artifact download redirected outside HTTPS")
+        redirected = super().redirect_request(request, response, code, message, headers, url)
+        if urlsplit(url).netloc != urlsplit(request.full_url).netloc:
+            redirected.remove_header("Authorization")
+        return redirected
 
 
-def submission(s3, config, environ, directory, *, api=github, preparer=prepare):
+def download(artifact_id, destination):
+    request = Request(f"https://api.github.com/repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip",
+                      headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                               "Accept": "application/vnd.github+json"})
+    with build_opener(ArtifactRedirect()).open(request, timeout=120) as response, destination.open("xb") as body:
+        shutil.copyfileobj(response, body)
+
+
+def build_package(api, downloader, run_id, role, workflow_id, destination):
+    run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
+    if (str(run["id"]) != run_id or str(run["repository"]["id"]) != REPOSITORY_ID
+            or run["workflow_id"] != workflow_id or run["status"] != "completed"
+            or run["conclusion"] != "success" or run["event"] != ("pull_request" if role == "candidate" else "push")
+            or (role == "baseline" and run["head_branch"] != "main")):
+        raise ValueError(f"{role.title()} must be a successful {'PR' if role == 'candidate' else 'main'} build from the existing build workflow")
+    name = f"pi5-benchmark-{run_id}-{run['run_attempt']}"
+    matches = []
+    page = 1
+    while True:
+        listing = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100&page={page}")
+        matches.extend(item for item in listing["artifacts"] if item["name"] == name)
+        if page * 100 >= listing["total_count"]:
+            break
+        page += 1
+    if len(matches) != 1 or matches[0]["expired"]:
+        raise ValueError(f"{role.title()} benchmark artifact is missing or expired; rerun the normal build")
+    artifact = matches[0]
+    digest = artifact.get("digest", "")
+    if not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+        raise ValueError("GitHub artifact has no SHA-256 digest")
+    downloader(artifact["id"], destination)
+    if "sha256:" + sha256(destination) != digest:
+        raise ValueError("Downloaded build artifact differs from GitHub's digest")
+    with zipfile.ZipFile(destination) as archive:
+        filename = "build/ci/build-info.json"
+        if archive.namelist().count(filename) != 1:
+            raise ValueError("Build artifact must contain one build-info.json")
+        with archive.open(filename) as body:
+            metadata = json.load(body)
+    revision = metadata["built_sha"]
+    if (metadata["repository"] != REPOSITORY or str(metadata["run_id"]) != run_id
+            or metadata["run_attempt"] != run["run_attempt"]
+            or not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40}", revision) is None
+            or (role == "baseline" and revision != run["head_sha"])):
+        raise ValueError("Build metadata does not match the selected GitHub run")
+    return {"run_id": run_id, "run_attempt": run["run_attempt"], "revision": revision,
+            "artifact_id": artifact["id"], "artifact_digest": digest, "url": run["html_url"]}
+
+
+def submission(s3, config, environ, directory, *, api=github, downloader=download):
     run_id = "pi5-gh-" + environ["GITHUB_RUN_ID"]
     if re.fullmatch(r"pi5-gh-[1-9][0-9]{0,19}", run_id) is None:
         raise ValueError("Invalid GitHub run ID")
     root = PREFIX + run_id + "/"
-    refs = {"baseline": environ.get("BASELINE_REF", ""), "candidate": environ["CANDIDATE_REF"]}
-    if not refs["candidate"]:
-        raise ValueError("Candidate ref is required")
+    runs = {role: environ[role.upper() + "_RUN_ID"] for role in ("baseline", "candidate")}
+    if any(re.fullmatch(r"[1-9][0-9]*", run) is None for run in runs.values()):
+        raise ValueError("Candidate and baseline must be GitHub build run IDs")
     existing = stored(s3, config["records_bucket"], root + "request.json")
     if existing is not None:
         request, reference = existing
-        if (request["requested_refs"] != refs or request["repository"] != REPOSITORY
+        if (request["requested_runs"] != runs or request["repository"] != REPOSITORY
                 or request["repository_id"] != REPOSITORY_ID or request["run_id"] != run_id
                 or request["inputs"] != config["inputs"]):
             raise ValueError("This GitHub run already submitted different inputs; start a new workflow run")
         return request, reference
-    candidate = selected(api, refs["candidate"])
-    if refs["baseline"]:
-        baseline = selected(api, refs["baseline"])["sha"]
-    else:
-        if not candidate.get("parents"):
-            raise ValueError("Candidate has no parent; supply a baseline ref")
-        baseline = candidate["parents"][0]["sha"]
-    revisions = {"baseline": baseline, "candidate": candidate["sha"]}
-    sources = {}
-    # Source preparation copies files and trusted recipes. Candidate CMake and
-    # Python run only in CodeBuild and the queued target adapter, respectively.
-    for role, revision in revisions.items():
-        prepared = preparer(revision, directory / role, directory / "cache")
-        path = Path(prepared["source_bundle"]["path"])
-        sources[role] = publish(s3, config["artifacts_bucket"], root + f"inputs/{role}.tar.gz",
-                                path, "application/gzip")
+    workflow = api(f"repos/{REPOSITORY}/actions/workflows/{BUILD_WORKFLOW}")
+    packages, builds = {}, {}
+    # Inspect metadata only. Downloaded source and binaries never execute here.
+    for role, run in runs.items():
+        path = directory / f"{role}.zip"
+        builds[role] = build_package(api, downloader, run, role, workflow["id"], path)
+        packages[role] = publish(s3, config["artifacts_bucket"], root + f"inputs/{role}.zip", path, "application/zip")
     request = {"schema_version": "loom.runtime-comparison-submission/v1", "run_id": run_id,
         "repository": REPOSITORY, "repository_id": REPOSITORY_ID,
         "github": {"run_id": environ["GITHUB_RUN_ID"], "run_attempt": int(environ["GITHUB_RUN_ATTEMPT"]),
                    "actor": environ["GITHUB_ACTOR"], "workflow_sha": environ["GITHUB_SHA"]},
-        "requested_refs": refs, "revisions": revisions, "sources": sources, "inputs": config["inputs"]}
+        "requested_runs": runs, "revisions": {role: build["revision"] for role, build in builds.items()},
+        "packages": packages, "builds": builds, "inputs": config["inputs"]}
     path = directory / "request.json"
     path.write_bytes(canonical(request))
     return request, publish(s3, config["records_bucket"], root + "request.json", path, "application/json")
@@ -170,25 +225,10 @@ def watch(ecs, s3, config, request, reference, attempt, *, wait=lambda: time.sle
 
 
 def summary(report, reference):
-    revisions, timing = report["revisions"], report["median_inference_ms"]
-    lines = ["## YOLO26n / Raspberry Pi 5 comparison", "",
-        f"Run: `{report['run_id']}`", "", "| Revision | Commit | Median inference |",
-        "| --- | --- | --- |"]
-    for role in ("baseline", "candidate"):
-        sha = revisions[role]
-        lines.append(f"| {role.title()} | [{sha[:12]}](https://github.com/{REPOSITORY}/commit/{sha}) | {timing[role]:.4f} ms/image |")
-    lines += ["", f"Latency change: **{report['latency_change_percent']:+.2f}%** (positive is slower).",
-        "Median of three complete COCO128 evaluations per revision, 640×640, batch 1, four threads.",
-        "", "| Accuracy metric | Baseline | Candidate | Difference |", "| --- | --- | --- | --- |"]
-    for name, value in sorted(report["accuracy"].items()):
-        lines.append(f"| {name} | {value['baseline']:.6f} | {value['candidate']:.6f} | {value['difference']:+.6f} |")
-    for role, qualification in report["qualification"].items():
-        lines += ["", f"{role.title()} qualification: `{json.dumps(qualification, sort_keys=True)}`"]
     uri = urlsplit(reference["uri"])
     query = urlencode({"region": "us-west-2", "prefix": uri.path[1:], "versionId": reference["version_id"]})
-    lines += ["", f"[Full comparison and evidence](https://s3.console.aws.amazon.com/s3/object/{uri.netloc}?{query})",
-              "", "Execution completion is not an accuracy or performance acceptance decision."]
-    return "\n".join(lines) + "\n"
+    return (report["report_markdown"].rstrip() + "\n\n"
+            f"[Full comparison and evidence](https://s3.console.aws.amazon.com/s3/object/{uri.netloc}?{query})\n")
 
 
 def main():

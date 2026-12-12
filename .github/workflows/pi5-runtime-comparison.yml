@@ -3,17 +3,18 @@ name: Compare YOLO26n on Raspberry Pi 5
 on:
   workflow_dispatch:
     inputs:
-      candidate:
-        description: Candidate commit SHA, tag, or branch in this repository
+      candidate_run_id:
+        description: Successful PR build run ID from Build YOLO26n for Raspberry Pi 5
         required: true
         type: string
-      baseline:
-        description: Baseline ref (empty uses the candidate's first parent)
-        required: false
+      baseline_run_id:
+        description: Successful main build run ID from the same build workflow
+        required: true
         type: string
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: pi5-comparison-${{ github.run_id }}
@@ -26,13 +27,14 @@ jobs:
     timeout-minutes: 360
     permissions:
       contents: read
+      actions: read
       id-token: write
     env:
       PYTHONPATH: ci
       GH_TOKEN: ${{ github.token }}
       COMPARISON_CONFIG: ${{ vars.LOOM_PI5_RUNTIME_COMPARISON }}
-      CANDIDATE_REF: ${{ inputs.candidate }}
-      BASELINE_REF: ${{ inputs.baseline }}
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+      BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
