@@ -1,0 +1,56 @@
+name: Compare YOLO26n on Raspberry Pi 5
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful PR build run ID from Build YOLO26n for Raspberry Pi 5
+        required: true
+        type: string
+      baseline_run_id:
+        description: Successful main build run ID from the same build workflow
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: pi5-comparison-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      PYTHONPATH: ci
+      GH_TOKEN: ${{ github.token }}
+      COMPARISON_CONFIG: ${{ vars.LOOM_PI5_RUNTIME_COMPARISON }}
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+      BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require a maintainer and the trusted default-branch workflow
+        run: python -m pi5_runtime.github authorize
+      - name: Obtain short-lived AWS credentials
+        uses: aws-actions/configure-aws-credentials@ff717079ee2060e4bcee96c4779b553acc87447c # v4
+        with:
+          role-to-assume: ${{ fromJSON(vars.LOOM_PI5_RUNTIME_COMPARISON).github_role_arn }}
+          aws-region: us-west-2
+          allowed-account-ids: '899042280320'
+          role-session-name: pi5-gh-${{ github.run_id }}
+          role-duration-seconds: 21600
+      - name: Install the AWS client
+        run: python -m pip install boto3==1.44.11
+      - name: Submit and monitor the comparison
+        run: python -m pi5_runtime.github run

@@ -86,6 +86,8 @@ def record_benchmark(
     model_manifest: Path,
     revision: str,
     command: Sequence[str],
+    *,
+    metrics_path: Path | None = None,
 ) -> int:
     """Publish one complete measurement directory without replacing prior evidence."""
     if output.exists():
@@ -102,6 +104,8 @@ def record_benchmark(
     staging = Path(tempfile.mkdtemp(prefix=f".{output.name}.", dir=output.parent))
     try:
         return_code, result = _run(command, staging / "benchmark.log")
+        if metrics_path is not None and return_code == 0:
+            result["metrics"] = json.loads(metrics_path.read_text(encoding="utf-8"))
         result["source_revision"] = revision
         result["runtime_library"] = {
             "path": str(runtime_library),

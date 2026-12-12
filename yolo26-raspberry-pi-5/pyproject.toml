@@ -69,6 +69,11 @@ warn_unreachable = true
 show_error_codes = true
 pretty = true
 
+[[tool.mypy.overrides]]
+# These packages are installed in the benchmark environment, not the build/lint environment.
+module = ["torch", "ultralytics", "ultralytics.*"]
+ignore_missing_imports = true
+
 [tool.vulture]
 paths = [
   "src/converter",
