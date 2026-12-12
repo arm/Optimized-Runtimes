@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <limits>
+#include <new>
 
 #include "model_contract.h"
 
@@ -64,6 +65,11 @@ bool Failed(const char* operation, GraphId graph, size_t item) {
   return false;
 }
 
+bool CheckXnn(xnn_status status, const char* operation, GraphId graph, size_t item) {
+  if (status == xnn_status_out_of_memory) throw std::bad_alloc{};
+  return status == xnn_status_success || Failed(operation, graph, item);
+}
+
 struct GraphValue {
   uint32_t id = XNN_INVALID_VALUE_ID;
 };
@@ -90,8 +96,8 @@ class FixedGraphBuilder {
   }
 
   bool Begin() {
-    return xnn_create_subgraph(external_count_, 0, &subgraph_) == xnn_status_success ||
-           Failed("xnn_create_subgraph", id_, 0);
+    return CheckXnn(xnn_create_subgraph(external_count_, 0, &subgraph_), "xnn_create_subgraph", id_,
+                    0);
   }
   bool DefinitionsValid() const { return definitions_valid_; }
   GraphValue DefineInput(ValueType type, std::initializer_list<Dimension> shape,
@@ -121,9 +127,8 @@ class FixedGraphBuilder {
     }
     const void* data = context_.model->Slot(static_cast<uint32_t>(slot), elements * sizeof(float));
     if (!data) {
-      definitions_valid_ = false;
       Failed("model weight slot", id_, value_count_);
-      return {};
+      throw InvalidModelWeight{};
     }
     return DefineResolvedValue(type, shape.size(), resolved, data, XNN_INVALID_VALUE_ID, 0);
   }
@@ -224,7 +229,7 @@ class FixedGraphBuilder {
     const xnn_status status =
         xnn_create_runtime_v4(subgraph_, nullptr, context_.workspace, context_.threadpool, 0,
                               &(*context_.runtimes)[GraphIndex(id_)]);
-    if (status != xnn_status_success) return Failed("xnn_create_runtime_v4", id_, operation_);
+    if (!CheckXnn(status, "xnn_create_runtime_v4", id_, operation_)) return false;
     xnn_delete_subgraph(subgraph_);
     subgraph_ = nullptr;
     return true;
@@ -283,10 +288,10 @@ class FixedGraphBuilder {
                                  uint32_t external_id, uint32_t flags) {
     uint32_t value = XNN_INVALID_VALUE_ID;
     const xnn_datatype datatype = type == ValueType::kFp16 ? xnn_datatype_fp16 : xnn_datatype_fp32;
-    if (xnn_define_tensor_value(subgraph_, datatype, rank, dimensions.data(), data, external_id,
-                                flags, &value) != xnn_status_success) {
+    const auto status = xnn_define_tensor_value(subgraph_, datatype, rank, dimensions.data(), data,
+                                                external_id, flags, &value);
+    if (!CheckXnn(status, "xnn_define_tensor_value", id_, value_count_)) {
       definitions_valid_ = false;
-      Failed("xnn_define_tensor_value", id_, value_count_);
       return {};
     }
     ++value_count_;
@@ -295,7 +300,7 @@ class FixedGraphBuilder {
   uint32_t Value(GraphValue value) const { return value.id; }
   bool Operation(const char* name, xnn_status status) {
     const size_t operation = operation_++;
-    return status == xnn_status_success || Failed(name, id_, operation);
+    return CheckXnn(status, name, id_, operation);
   }
   bool Unary(const char* name, xnn_unary_operator operation, GraphValue input, GraphValue output,
              uint32_t flags) {

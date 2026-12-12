@@ -23,7 +23,7 @@ MODEL_VALIDATION ?= $(ROOT)/dist/models/validation/yolo26n-$(RESOLUTION).json
 # Native runtime
 RUNTIME_BUILD ?= $(ROOT)/build/runtime
 RUNTIME_DIST ?= $(ROOT)/dist/runtime
-DEFAULT_RUNTIME := $(RUNTIME_DIST)/lib/libarm-yolo26n.so.0
+DEFAULT_RUNTIME := $(RUNTIME_DIST)/lib/libarm-yolo26n.so.1
 RUNTIME ?= $(DEFAULT_RUNTIME)
 PACKAGE_DIST ?= $(ROOT)/dist/packages
 PYTHON_API_PACKAGE := $(PACKAGE_DIST)/arm_yolo26n-$(VERSION)-py3-none-any.whl
@@ -73,13 +73,15 @@ BENCHMARK_RUN_ID := $(shell date -u +%Y%m%dT%H%M%S%NZ)-$(shell printf '%.12s' "$
 BENCHMARK_OUTPUT ?= $(ROOT)/benchmarks/reporting/output/$(BENCHMARK_RUN_ID)
 
 # Development checks
+test_model_path = $(if $(1),$$(realpath -ms -- "$(1)"))
+# An explicit native test file belongs to the caller. Otherwise Make can
+# export the selected model, or the first model in a supplied test suite.
+NATIVE_API_TEST_MODEL ?= $(YOLO26N_RUNTIME_API_TEST_MODEL)
+NATIVE_MODEL := $(if $(MODELS),$(firstword $(subst :, ,$(MODELS))),$(MODEL))/model.bin
 MODELS ?= $(ROOT)/dist/models/yolo26n-320:$(ROOT)/dist/models/yolo26n-480:$(ROOT)/dist/models/yolo26n-640:$(ROOT)/dist/models/yolo26n-800:$(ROOT)/dist/models/yolo26n-960:$(ROOT)/dist/models/yolo26n-1280
 MODEL_DIRECTORIES := $(subst :, ,$(MODELS))
 MODEL_ARTIFACTS := $(foreach model,$(MODEL_DIRECTORIES),\
 	$(model)/manifest.json $(model)/model.bin)
-# The C API test needs one valid model to create a session. The Python
-# end-to-end tests exercise every model in MODELS.
-NATIVE_API_TEST_MODEL = $(firstword $(MODEL_DIRECTORIES))/model.bin
 COVERAGE_ROOT ?= $(ROOT)/build/coverage
 COVERAGE_RUNTIME_BUILD ?= $(COVERAGE_ROOT)/runtime
 COVERAGE_RUNTIME ?= $(COVERAGE_RUNTIME_BUILD)/libarm-yolo26n.so
@@ -138,6 +140,9 @@ help:
 	  '  make test-converter CHECKPOINT=/path/to/yolo26n.pt' \
 	  '      Run checkpoint-backed converter behavior tests.' \
 	  '' \
+	  '  make test-native [NATIVE_API_TEST_MODEL=/path/to/model.bin]' \
+	  '      Check the C ABI with a three-class fixture and one converted model.' \
+	  '' \
 	  '  make test-end-to-end CHECKPOINT=... RUNTIME=... MODELS=/model/320:/model/480:...' \
 	  '      Run converter, runtime, and example behavior tests.' \
 	  '' \
@@ -188,15 +193,20 @@ runtime-configure:
 	cmake -S src/runtime -B "$(RUNTIME_BUILD)" \
 	  -DCMAKE_BUILD_TYPE=Release
 
+# Native test goals require a current model. Plain runtime and release builds
+# run CTest offline with whatever model is already available.
+ifneq ($(filter test-native test-end-to-end,$(MAKECMDGOALS)),)
+ifeq ($(NATIVE_API_TEST_MODEL),)
+runtime: $(NATIVE_MODEL)
+runtime: NATIVE_API_TEST_MODEL := $(NATIVE_MODEL)
+endif
+endif
+
 runtime: runtime-configure
 	cmake --build "$(RUNTIME_BUILD)" \
-	  --target arm_yolo26n yolo26n_runtime_api_test --parallel
-	@if test -f "$(MODEL)/model.bin"; then \
-	  YOLO26N_RUNTIME_API_TEST_MODEL="$(MODEL)/model.bin" \
-	    ctest --test-dir "$(RUNTIME_BUILD)" --output-on-failure; \
-	else \
-	  ctest --test-dir "$(RUNTIME_BUILD)" --output-on-failure; \
-	fi
+	  --target arm_yolo26n yolo26n_runtime_api_test yolo26n_static_link_test --parallel
+	YOLO26N_RUNTIME_API_TEST_MODEL="$(call test_model_path,$(or $(NATIVE_API_TEST_MODEL),$(wildcard $(NATIVE_MODEL))))" \
+	  ctest --test-dir "$(RUNTIME_BUILD)" --output-on-failure --no-tests=error
 	cmake --install "$(RUNTIME_BUILD)" --prefix "$(RUNTIME_DIST)" --component runtime
 
 # Release packaging
@@ -302,7 +312,7 @@ $(DEFAULT_RUNTIME): $(RUNTIME_DOWNLOAD) $(RUNTIME_CHECKSUM)
 	@staging="$$(mktemp -d --tmpdir="$(dir $(RUNTIME_DIST))" .runtime.XXXXXX)"; \
 	  trap 'rm -rf -- "$$staging"' EXIT; \
 	  tar --extract --gzip --file "$(RUNTIME_DOWNLOAD)" --directory "$$staging"; \
-	  test -f "$$staging/lib/libarm-yolo26n.so.0"; \
+	  test -f "$$staging/lib/libarm-yolo26n.so.1"; \
 	  mv "$$staging" "$(RUNTIME_DIST)"
 endif
 
@@ -364,7 +374,7 @@ ultralytics-benchmark: $(RUNTIME) $(MODEL)/manifest.json $(MODEL)/model.bin \
 	  -- $(YOLO_ARGS)
 
 # Development checks
-.PHONY: _dev lint test-unit test-converter test-end-to-end coverage
+.PHONY: _dev lint test-unit test-converter test-native test-end-to-end coverage
 _dev: $(DEV_VENV)/pyvenv.cfg
 
 # pyvenv.cfg is created by venv itself, so it can mark a completed environment
@@ -413,10 +423,13 @@ test-converter: _dev $(CHECKPOINT)
 	PYTHONPATH="$(TEST_PYTHONPATH)" YOLO26N_CHECKPOINT="$(CHECKPOINT)" \
 	  "$(PYTHON)" -m pytest tests/converter
 
-test-end-to-end: _dev $(MODEL_ARTIFACTS) test-converter runtime
-	YOLO26N_RUNTIME_API_TEST_MODEL="$(NATIVE_API_TEST_MODEL)" \
-	  ctest --test-dir "$(RUNTIME_BUILD)" --output-on-failure \
-	  --tests-regex '^yolo26n_runtime_api_behavior$$'
+test-native: runtime
+	"$(PYTHON)" tests/make_native_fixture.py "$(RUNTIME_BUILD)/three-class.bin"
+	YOLO26N_RUNTIME_API_TEST_MODEL="$(call test_model_path,$(RUNTIME_BUILD))/three-class.bin" \
+	  ctest --test-dir "$(RUNTIME_BUILD)" --output-on-failure --no-tests=error \
+	    --tests-regex '^yolo26n_runtime_api_behavior$$'
+
+test-end-to-end: _dev $(MODEL_ARTIFACTS) test-converter test-native
 	PYTHONPATH="$(TEST_PYTHONPATH)" \
 	  YOLO26N_E2E_RUNTIME="$(RUNTIME)" YOLO26N_E2E_MODELS="$(MODELS)" \
 	  "$(PYTHON)" -m pytest tests/end_to_end
@@ -426,9 +439,9 @@ coverage: _dev $(CHECKPOINT) $(MODEL_ARTIFACTS)
 	cmake -S src/runtime -B "$(COVERAGE_RUNTIME_BUILD)" \
 	  -DCMAKE_BUILD_TYPE=Debug -DYOLO26N_ENABLE_COVERAGE=ON
 	cmake --build "$(COVERAGE_RUNTIME_BUILD)" \
-	  --target arm_yolo26n yolo26n_runtime_api_test --parallel
-	find "$(COVERAGE_RUNTIME_BUILD)/CMakeFiles/arm_yolo26n.dir" -name '*.gcda' -delete
-	YOLO26N_RUNTIME_API_TEST_MODEL="$(NATIVE_API_TEST_MODEL)" \
+	  --target arm_yolo26n yolo26n_runtime_api_test yolo26n_static_link_test --parallel
+	find "$(COVERAGE_RUNTIME_BUILD)/CMakeFiles/arm_yolo26n_objects.dir" -name '*.gcda' -delete
+	YOLO26N_RUNTIME_API_TEST_MODEL="$(call test_model_path,$(or $(NATIVE_API_TEST_MODEL),$(firstword $(MODEL_DIRECTORIES))/model.bin))" \
 	  ctest --test-dir "$(COVERAGE_RUNTIME_BUILD)" --output-on-failure
 	@# Run the public Python behavior suites against the instrumented runtime.
 	mkdir -p "$(dir $(PYTHON_COVERAGE_REPORT))" "$(dir $(NATIVE_COVERAGE_REPORT))"
@@ -444,5 +457,5 @@ coverage: _dev $(CHECKPOINT) $(MODEL_ARTIFACTS)
 	"$(PYTHON)" -m coverage xml -o "$(PYTHON_COVERAGE_REPORT)"
 	"$(PYTHON)" -m gcovr --root "$(ROOT)" --filter "$(ROOT)/src/runtime/" \
 	  --exclude-unreachable-branches --exclude-throw-branches \
-	  "$(COVERAGE_RUNTIME_BUILD)/CMakeFiles/arm_yolo26n.dir" \
+	  "$(COVERAGE_RUNTIME_BUILD)/CMakeFiles/arm_yolo26n_objects.dir" \
 	  --txt - --cobertura "$(NATIVE_COVERAGE_REPORT)"
