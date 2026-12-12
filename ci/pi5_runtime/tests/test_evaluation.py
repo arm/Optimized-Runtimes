@@ -241,14 +241,45 @@ def test_zip_paths_cannot_escape_attempt_scratch(tmp_path):
 
 
 def test_adapter_delivers_reviewed_benchmark_owner_through_python_program_only(tmp_path, monkeypatch):
-    from loominfra.execution.adapter_contracts import StagedInput
-    from pi5_runtime import adapter
+    from functools import partial
+    from loominfra.execution.adapter_contracts import PythonPackageAdapterSpec, StagedInput
+    from loominfra.execution.adapter_packages import stage_adapter_package, verify_staged_package
+
+    repository = Path(__file__).parents[3]
+    members = {"ci/__init__.py": b"", "ci/pi5_runtime/__init__.py": b"",
+               "adapter.json": json.dumps({"schema_version": "loom.adapter-package/v1",
+                                            "module": "ci.pi5_runtime.adapter", "entrypoint": "execute"}).encode()}
+    for name in ("ci/pi5_runtime/adapter.py", "ci/pi5_runtime/target_runner.py"):
+        members[name] = (repository / name).read_bytes()
+    for name in ("__init__.py", "ultralytics/benchmark.py", "ultralytics/arm_yolo26n_pi5_backend.py",
+                 "ultralytics/patches/ultralytics-8.4.108-arm-yolo26-pi5.patch", "reporting/__init__.py",
+                 "reporting/record_benchmark.py", "reporting/host_metrics.py"):
+        members["yolo26-raspberry-pi-5/benchmarks/" + name] = (BENCHMARKS / name).read_bytes()
+    package = tmp_path / "approved-adapter.tar.gz"
+    with tarfile.open(package, "w:gz") as bundle:
+        for name, data in members.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            bundle.addfile(member, io.BytesIO(data))
+    checksum = runner.digest(package)
+    package_spec = PythonPackageAdapterSpec("benchmarks/yolo26-runtime-regression/v1", checksum,
+        {"uri": f"s3://artifacts/sha256/{checksum[:2]}/{checksum}", "version_id": "approved-version",
+         "sha256": checksum, "bytes": package.stat().st_size}, 90, {"source_revision": "a" * 40})
+    staged_spec = stage_adapter_package(package_spec, package, tmp_path / "staged-adapter")
+    verify_staged_package(staged_spec)
+    module_spec = importlib.util.spec_from_file_location(staged_spec.package_module, staged_spec.module)
+    adapter = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(adapter)
+    assert adapter.BENCHMARKS == staged_spec.package_root / "yolo26-raspberry-pi-5/benchmarks"
 
     work, context = example(tmp_path, monkeypatch)
     staged = [StagedInput(**{key: (Path(item[key]) if key == "path" else item[key])
                             for key in ("artifact_id", "path", "sha256", "bytes", "media_type")}) for item in context["inputs"]]
-    monkeypatch.setattr(adapter, "load_session", lambda: {"python": "/usr/bin/python3", "expected_hostname": "queued-pi",
-                                                         "expected_architecture": "aarch64"})
+    session = file(tmp_path / "pi5-session.json", json.dumps({"schema_version": "loom.pi5-ssh-session/v1",
+        "host": "192.0.2.5", "username": "loom", "python": "/usr/bin/python3", "expected_hostname": "queued-pi",
+        "expected_architecture": "aarch64", "ssh_arguments": ["/usr/bin/ssh", "-F", "/dev/null"]}))
+    session.chmod(0o600)
+    monkeypatch.setattr(adapter, "load_session", partial(adapter.load_session, session))
 
     def pi_run(session, delivered, inputs, output, *, program, **budget):
         files = dict(adapter.transport._program_files(program))
@@ -272,6 +303,6 @@ def test_adapter_delivers_reviewed_benchmark_owner_through_python_program_only(t
     task = {"target_id": adapter.TARGET_ID, "parameters": {}, "plugins": [{"ref": runner.PLUGIN}],
             "dispatch_id": "dispatch-fixture", "contract": {},
             "budget": {"timeout_seconds": 90, "max_output_bytes": 1000000}}
-    result = adapter.execute(task, {}, staged, work / "adapter-output")
+    result = getattr(adapter, staged_spec.entrypoint)(task, {}, staged, work / "adapter-output")
     assert result.environment["hostname"] == "queued-pi"
     assert {item.kind for item in result.outputs} == {"measurement", "package"}

@@ -59,12 +59,11 @@ def code(error):
 
 
 def stored(s3, bucket, key, *, version=None):
-    try:
-        response = s3.get_object(Bucket=bucket, Key=key, **({"VersionId": version} if version else {}))
-    except Exception as error:
-        if code(error) in ("NoSuchKey", "404"):
+    if version is None:
+        listing = s3.list_objects_v2(Bucket=bucket, Prefix=key, MaxKeys=1)
+        if not any(item["Key"] == key for item in listing.get("Contents", [])):
             return None
-        raise
+    response = s3.get_object(Bucket=bucket, Key=key, **({"VersionId": version} if version else {}))
     with response["Body"] as body:
         raw = body.read()
     digest = hashlib.sha256(raw).hexdigest()

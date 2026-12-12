@@ -22,9 +22,15 @@ class S3:
 
     def get_object(self, *, Bucket, Key, **kwargs):
         if (Bucket, Key) not in self.objects:
-            raise AwsError("NoSuchKey")
+            # Prefix-restricted ListBucket does not give GET permission to
+            # distinguish an absent object from a forbidden object.
+            raise AwsError("AccessDenied")
         body, digest = self.objects[Bucket, Key]
         return {"Body": io.BytesIO(body), "VersionId": "v1", "Metadata": {"sha256": digest}}
+
+    def list_objects_v2(self, *, Bucket, Prefix, MaxKeys):
+        keys = sorted(key for bucket, key in self.objects if bucket == Bucket and key.startswith(Prefix))
+        return {"Contents": [{"Key": key} for key in keys[:MaxKeys]]}
 
     def put_object(self, *, Bucket, Key, Body, Metadata, IfNoneMatch, **kwargs):
         assert IfNoneMatch == "*"
@@ -94,6 +100,7 @@ def test_only_maintainers_can_start_or_rerun_the_default_branch_workflow():
 
 def test_submission_stages_original_builds_and_rerun_keeps_their_identities(tmp_path):
     s3, env, service = S3(), environment(), GitHub()
+    s3.objects["records", github.PREFIX + "pi5-gh-123/request.json.extra"] = (b"{}", "unused")
     request, reference = github.submission(s3, CONFIG, env, tmp_path, api=service.api, downloader=service.download)
     assert request["revisions"] == {"baseline": "a" * 40, "candidate": "b" * 40}
     # PR checkout is the built merge SHA, not the workflow run's head SHA.
@@ -113,6 +120,26 @@ def test_submission_stages_original_builds_and_rerun_keeps_their_identities(tmp_
     path.write_bytes(b"different artifact")
     with pytest.raises(ValueError, match="different inputs"):
         github.publish(s3, "artifacts", github.PREFIX + "pi5-gh-123/inputs/candidate.zip", path, "application/zip")
+
+
+@pytest.mark.parametrize("denied_operation", ["list", "get"])
+def test_submission_does_not_treat_storage_access_denied_as_a_new_run(tmp_path, denied_operation):
+    class Forbidden(S3):
+        def list_objects_v2(self, **kwargs):
+            if denied_operation == "list":
+                raise AwsError("AccessDenied")
+            return super().list_objects_v2(**kwargs)
+
+        def get_object(self, **kwargs):
+            raise AwsError("AccessDenied")
+
+    s3 = Forbidden()
+    key = github.PREFIX + "pi5-gh-123/request.json"
+    s3.objects["records", key] = (b"{}", hashlib.sha256(b"{}").hexdigest())
+    with pytest.raises(AwsError) as failed:
+        github.submission(s3, CONFIG, environment(), tmp_path,
+                          api=lambda path: pytest.fail("Do not submit new work after access failure"))
+    assert failed.value.response["Error"]["Code"] == "AccessDenied"
 
 
 @pytest.mark.parametrize("role,field,value", [
@@ -158,7 +185,9 @@ def test_completed_cloud_result_publishes_workload_report_without_editing_repo(t
     path.write_bytes(github.canonical(report))
     ref = github.publish(s3, "records", root + "comparison.json", path, "application/json")
     path.write_bytes(github.canonical({"status": "completed", "comparison": ref}))
-    github.publish(s3, "records", root + "attempts/2/result.json", path, "application/json")
+
+    def complete():
+        github.publish(s3, "records", root + "attempts/2/result.json", path, "application/json")
 
     class ECS:
         def run_task(self, **args):
@@ -167,8 +196,12 @@ def test_completed_cloud_result_publishes_workload_report_without_editing_repo(t
             assert command[-2:] == ["--attempt", "2"]
             return {"tasks": [{"taskArn": "task"}]}
 
+        def describe_tasks(self, **args):
+            return {"tasks": [{"lastStatus": "RUNNING"}]}
+
     request_ref = {"uri": "s3://records/" + root + "request.json", "version_id": "v1", "sha256": "d" * 64, "bytes": 1}
-    actual, result_ref = github.watch(ECS(), s3, config, {"run_id": "pi5-gh-123"}, request_ref, 2)
+    # A missing result must keep polling despite missing GET returning 403.
+    actual, result_ref = github.watch(ECS(), s3, config, {"run_id": "pi5-gh-123"}, request_ref, 2, wait=complete)
     text = github.summary(actual, result_ref)
     assert text.startswith(report["report_markdown"]) and "versionId=v1" in text
     assert list(tmp_path.iterdir()) == [path]
