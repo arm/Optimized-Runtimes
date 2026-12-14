@@ -30,7 +30,7 @@ Override `RUNTIME` or `MODEL` to measure existing artifacts:
 
 ```sh
 make ultralytics-benchmark \
-  RUNTIME=/path/to/libarm-yolo26n.so.0 \
+  RUNTIME=/path/to/libarm-yolo26n.so.1 \
   MODEL=/path/to/converted-model
 ```
 

@@ -114,7 +114,7 @@ set_source_files_properties(${yolo26n_xnnpack_microkernels}
 # Runtime targets
 #
 # The shared-library export map keeps every C++ and dependency symbol private.
-add_library(arm_yolo26n SHARED
+add_library(arm_yolo26n_objects OBJECT
   fixed_graph.cpp
   fixed_memory_plan.cpp
   fixed_schedule.cpp
@@ -122,20 +122,24 @@ add_library(arm_yolo26n SHARED
   arm_yolo26n.cpp
   preprocess.cpp
   projection_optimization.cpp)
-set_target_properties(arm_yolo26n PROPERTIES
-  OUTPUT_NAME "arm-yolo26n"
-  VERSION "${PROJECT_VERSION}"
-  SOVERSION 0)
-target_compile_features(arm_yolo26n PRIVATE cxx_std_17)
-target_compile_options(arm_yolo26n PRIVATE
+set_target_properties(arm_yolo26n_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_features(arm_yolo26n_objects PRIVATE cxx_std_17)
+target_compile_options(arm_yolo26n_objects PRIVATE
   -march=armv8.2-a+fp16
   -mno-fix-cortex-a53-843419 -ffunction-sections -fdata-sections
   -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Werror)
-target_include_directories(arm_yolo26n SYSTEM PRIVATE
+target_include_directories(arm_yolo26n_objects SYSTEM PRIVATE
   "${xnnpack_SOURCE_DIR}"
   "${xnnpack_SOURCE_DIR}/include"
   "${pthreadpool_SOURCE_DIR}/include")
-target_link_libraries(arm_yolo26n PRIVATE XNNPACK pthreadpool m)
+target_link_libraries(arm_yolo26n_objects PUBLIC XNNPACK pthreadpool m)
+
+add_library(arm_yolo26n SHARED)
+target_link_libraries(arm_yolo26n PRIVATE arm_yolo26n_objects)
+set_target_properties(arm_yolo26n PROPERTIES
+  OUTPUT_NAME "arm-yolo26n"
+  VERSION "${PROJECT_VERSION}"
+  SOVERSION 1)
 target_link_options(arm_yolo26n PRIVATE
   "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/native_runtime.map"
   "LINKER:--gc-sections"
@@ -147,8 +151,8 @@ if(YOLO26N_ENABLE_COVERAGE)
   # Debug supplies unoptimized code and symbols; this option adds only the GNU
   # coverage instrumentation. Coverage builds are diagnostic and are never
   # used for performance measurement or release.
-  target_compile_options(arm_yolo26n PRIVATE --coverage)
-  target_link_options(arm_yolo26n PRIVATE --coverage)
+  target_compile_options(arm_yolo26n_objects PRIVATE --coverage)
+  target_link_options(arm_yolo26n_objects INTERFACE --coverage)
 endif()
 
 # Native verification
@@ -160,7 +164,7 @@ if(BUILD_TESTING)
       -DNATIVE_RUNTIME=$<TARGET_FILE:arm_yolo26n>
       -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/verify_runtime_binary.cmake")
 
-  # Compile the repository's only C API behavior test against the public
+  # Compile the C API behavior test against the public
   # header. It covers invalid calls that the higher-level Python API prevents
   # from reaching the native boundary.
   add_executable(yolo26n_runtime_api_test tests/runtime_api_test.c)
@@ -170,6 +174,24 @@ if(BUILD_TESTING)
   target_include_directories(yolo26n_runtime_api_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(yolo26n_runtime_api_test PRIVATE arm_yolo26n)
+
+  # Link the production objects and a second implementation as static archives.
+  # The installed runtime continues to use the shared-library target above.
+  add_library(yolo26n_test_archive STATIC)
+  target_link_libraries(yolo26n_test_archive PRIVATE arm_yolo26n_objects)
+  # A shared-library export map can hide an externally linked C function even
+  # when that symbol would still collide in a static link.
+  add_test(NAME yolo26n_static_symbols
+    COMMAND "${CMAKE_NM}" --extern-only --defined-only "$<TARGET_FILE:yolo26n_test_archive>")
+  set_tests_properties(yolo26n_static_symbols PROPERTIES FAIL_REGULAR_EXPRESSION " arm_runtime_")
+  add_library(identity_test_archive STATIC tests/identity_runtime.c)
+  target_include_directories(identity_test_archive PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_executable(yolo26n_static_link_test tests/static_link_test.c)
+  target_include_directories(yolo26n_static_link_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(identity_test_archive PRIVATE c_std_11)
+  target_compile_features(yolo26n_static_link_test PRIVATE c_std_11)
+  target_link_libraries(yolo26n_static_link_test PRIVATE yolo26n_test_archive identity_test_archive)
+  add_test(NAME yolo26n_static_link COMMAND yolo26n_static_link_test)
 
   # The behavior test returns 77 when no converted model was supplied. CTest
   # reports that result as skipped, allowing an ordinary native build to run
@@ -184,7 +206,7 @@ install(TARGETS arm_yolo26n
   LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
   COMPONENT runtime
   NAMELINK_COMPONENT development)
-install(FILES arm_yolo26n.h
+install(FILES arm_runtime.h arm_yolo26n.h
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
   COMPONENT development)
 install(DIRECTORY licenses/

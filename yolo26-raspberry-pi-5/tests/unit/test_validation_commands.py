@@ -18,7 +18,7 @@ from tests.support import read_json, run_module
 class BenchmarkRecorderCommandTests(unittest.TestCase):
     @staticmethod
     def _inputs(directory: Path) -> tuple[Path, Path]:
-        runtime = directory / "libarm-yolo26n.so.0"
+        runtime = directory / "libarm-yolo26n.so.1"
         runtime.write_bytes(b"runtime")
         manifest = directory / "manifest.json"
         manifest.write_text('{"kind":"yolo26n-exported-model","version":1}\n')

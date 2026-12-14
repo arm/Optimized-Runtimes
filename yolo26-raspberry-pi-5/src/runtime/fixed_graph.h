@@ -142,10 +142,12 @@ struct GraphContext {
   std::array<xnn_runtime_t, kGraphCount>* runtimes;
 };
 
-// Builds all fixed partitions. Returns false on an unsupported model shape,
-// missing or incorrectly sized weight slot, or any XNNPACK construction error.
-// Successfully created entries remain owned by context.runtimes and are
-// released by the caller.
+// The model's weight directory disagrees with the fixed graph.
+struct InvalidModelWeight {};
+
+// Builds all fixed partitions. A weight mismatch throws InvalidModelWeight
+// and allocation failure throws std::bad_alloc. Other construction errors
+// return false. The caller owns all successfully constructed runtimes.
 bool BuildFixedGraphs(const GraphContext& context);
 
 #endif
