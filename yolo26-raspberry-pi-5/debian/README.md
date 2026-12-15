@@ -60,7 +60,7 @@ and `arm-yolo26n-model-0.2.0-640.tar.gz` to `dist/packages/`.
 
 From the directory containing the matching release files, install the system
 Python binding, native library, and converted model on the Pi. APT installs NumPy
-and OpenCV as dependencies. Omit the model package if you have your own converted model.
+as a dependency. Omit the model package if you have your own converted model.
 
 ```sh
 sudo apt install ./libarm-yolo26n1_*.deb ./python3-arm-yolo26n_*.deb \

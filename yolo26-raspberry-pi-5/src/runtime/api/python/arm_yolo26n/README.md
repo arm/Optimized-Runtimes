@@ -43,8 +43,6 @@ non-maximum suppression, and any required coordinate scaling, or use the
 
 ## Image detection
 
-For wheel installs, use the `images` extra if your environment lacks OpenCV.
-
 Use `Yolo26Detector` when starting with an image. Here `frame_bgr` is a uint8
 NumPy array with shape `[height, width, 3]` and BGR channel order.
 

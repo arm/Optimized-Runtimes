@@ -6,7 +6,6 @@ import ctypes
 import os
 import platform
 import threading
-from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -35,21 +34,8 @@ type _FloatArray = NDArray[np.float32]
 type _Uint8Array = NDArray[np.uint8]
 
 
-@dataclass(frozen=True, slots=True)
-class _PixelFormat:
-    """Python view of one y26_native_pixel_format value."""
-
-    native_value: int
-    channels: int
-
-
-# Native values must remain synchronized with y26_native_pixel_format in
-# arm_yolo26n.h. Channel counts validate the interleaved source array.
-_PIXEL_FORMATS = {
-    "BGR": _PixelFormat(native_value=0, channels=3),
-    "RGB": _PixelFormat(native_value=1, channels=3),
-    "BGRX": _PixelFormat(native_value=2, channels=4),
-}
+# Values match y26_native_pixel_format in arm_yolo26n.h.
+_PIXEL_FORMATS = {"BGR": 0, "RGB": 1, "BGRX": 2}
 
 
 def _validate_tensor(info: TensorInfo, shape: tuple[int, ...]) -> None:
@@ -98,44 +84,8 @@ class _NativeLibrary(RuntimeBindings):
         super().__init__(
             library, "arm_yolo26n_get_api", lambda message: Yolo26nError(f"YOLO26n {message}")
         )
-        self._preprocess = library.y26_native_preprocess_image_no_resize
-        self._preprocess.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-        ]
-        self._preprocess.restype = ctypes.c_int32
-
-    def preprocess_image_no_resize(
-        self,
-        frame: _Uint8Array,
-        pixel_format: int,
-        output: _FloatArray,
-    ) -> None:
-        """Invoke native preprocessing while preserving padded source rows."""
-        status = self._preprocess(
-            frame.ctypes.data,
-            _image_span_bytes(frame),
-            frame.shape[0],
-            frame.shape[1],
-            frame.strides[0],
-            pixel_format,
-            output.ctypes.data,
-            output.nbytes,
-        )
-        self.check_status(status, "runtime preprocessing")
-
-
-def _image_span_bytes(frame: _Uint8Array) -> int:
-    """Return bytes through the final pixel, including padding between rows."""
-    final_row_offset = (frame.shape[0] - 1) * frame.strides[0]
-    visible_row_bytes = frame.shape[1] * frame.shape[2]
-    return int(final_row_offset + visible_row_bytes)
+        # Tensor-only callers can still supply a runtime without the image extension.
+        self.preprocess_image = getattr(library, "y26_native_preprocess_image", None)
 
 
 class Yolo26nTensorSession:
@@ -208,35 +158,34 @@ class Yolo26nTensorSession:
         finally:
             self._lifecycle_lock.release()
 
-    def _prepare_image_without_resize(
-        self,
-        frame: _Uint8Array,
-        *,
-        pixel_format: str,
-        output: _FloatArray,
-    ) -> None:
-        """Fill a model-input tensor from an image that needs padding but no resize.
-
-        The detector uses this package-internal fast path after determining
-        that the source image's longest side already equals the model
-        resolution. Native code fuses centered value-114 padding, BGR/BGRX to
-        RGB conversion, HWC-to-NCHW conversion, and FP32 normalization. Callers
-        of the public tensor API should prepare their own input instead.
-        """
-        if self.closed:
-            raise Yolo26nError("YOLO26n runtime is closed")
-        if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8:
-            raise TypeError("frame must be a uint8 numpy.ndarray")
-        try:
-            format_contract = _PIXEL_FORMATS[pixel_format]
-        except KeyError as error:
-            raise ValueError("pixel_format must be 'BGR', 'RGB', or 'BGRX'") from error
-        if frame.ndim != 3 or frame.shape[2] != format_contract.channels:
-            raise ValueError(
-                f"{pixel_format} frame must have shape [height, width, {format_contract.channels}]"
+    def _bind_preprocessing(self) -> None:
+        preprocess = self._native.preprocess_image
+        if preprocess is None:
+            self.close()
+            raise Yolo26nError(
+                "Image preprocessing unavailable. Install the matching YOLO26n library "
+                "or run 'make runtime' in the source tree."
             )
-        if frame.strides[1:] != (format_contract.channels, 1) or frame.strides[0] <= 0:
-            raise ValueError("frame must have interleaved, forward uint8 pixels")
+        preprocess.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_size_t,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        preprocess.restype = ctypes.c_int32
+        self._preprocess = preprocess
+
+    def _letterbox_into(self, frame: _Uint8Array, output: _FloatArray, pixel_format: str) -> None:
+        """Resize, pad and normalize a validated detector frame into the input tensor."""
+        # Preserve strided camera rows. Pack transposed, flipped or sliced pixels.
+        height, width, channels = frame.shape
+        if frame.strides[1:] != (channels, 1) or frame.strides[0] < width * channels:
+            frame = frame.copy(order="C")
         if (
             not isinstance(output, np.ndarray)
             or output.dtype != np.float32
@@ -251,11 +200,19 @@ class Yolo26nTensorSession:
         try:
             if self.closed:
                 raise Yolo26nError("YOLO26n runtime is closed")
-            self._native.preprocess_image_no_resize(
-                frame,
-                format_contract.native_value,
-                output,
+            stride = frame.strides[0]
+            status = self._preprocess(
+                self._handle,
+                frame.ctypes.data,
+                (height - 1) * stride + width * channels,
+                height,
+                width,
+                stride,
+                _PIXEL_FORMATS[pixel_format],
+                output.ctypes.data,
+                output.nbytes,
             )
+            self._native.check_status(status, "runtime preprocessing")
         finally:
             self._lifecycle_lock.release()
 

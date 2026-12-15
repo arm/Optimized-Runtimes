@@ -12,7 +12,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from arm_yolo26n import Yolo26nError, Yolo26nTensorSession, yolo26n
+import numpy as np
+from arm_yolo26n import Yolo26Detector, Yolo26nError, Yolo26nTensorSession, yolo26n
+from arm_yolo26n.detector import _scale_boxes
 
 
 def _write_model(directory: Path, payload: bytes) -> None:
@@ -99,16 +101,34 @@ class RuntimeAdmissionTests(unittest.TestCase):
         ):
             yolo26n._default_runtime_path()
 
-    def test_tensor_import_does_not_load_the_image_dependencies(self) -> None:
+    def test_runtime_imports_do_not_load_opencv(self) -> None:
         subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "from arm_yolo26n import Yolo26nTensorSession; "
+                "from arm_yolo26n import Yolo26Detector, Yolo26nTensorSession; "
                 "import sys; assert 'cv2' not in sys.modules",
             ],
             check=True,
         )
+
+    def test_only_the_detector_requires_image_preprocessing(self) -> None:
+        with (
+            TemporaryDirectory() as directory,
+            patch.object(yolo26n, "_NativeLibrary") as library,
+            patch.object(yolo26n, "_validate_tensor"),
+        ):
+            model = Path(directory) / "model"
+            _write_model(model, b"model")
+            native = library.return_value
+            native.preprocess_image = None
+            native.tensor_info.return_value = (None, None)
+            with Yolo26nTensorSession(runtime=__file__, model=model) as session:
+                self.assertFalse(session.closed)
+            native.destroy.reset_mock()
+            with self.assertRaisesRegex(Yolo26nError, "make runtime"):
+                Yolo26Detector(runtime=__file__, model=model)
+            native.destroy.assert_called_once_with(native.create.return_value)
 
     def test_session_requires_runtime_and_model_as_separate_inputs(self) -> None:
         with TemporaryDirectory() as directory:
@@ -135,6 +155,18 @@ class RuntimeAdmissionTests(unittest.TestCase):
 
             with self.assertRaisesRegex(Yolo26nError, "'model.bin' does not match its manifest"):
                 Yolo26nTensorSession(runtime=runtime, model=model)
+
+
+class BoxScalingTests(unittest.TestCase):
+    def test_only_a_side_rounded_to_zero_uses_the_one_pixel_scale(self) -> None:
+        for length, expected in ((2, [0.5, 1]), (3, [1, 2])):
+            for shape, axis in (((length, 2560), 1), ((2560, length), 0)):
+                with self.subTest(shape=shape):
+                    box = np.array([[32, 32, 64, 64]], dtype=np.float32)
+                    box[0, axis::2] = [319.25, 319.5]
+                    _scale_boxes(box, (640, 640), shape)
+                    np.testing.assert_array_equal(box[0, axis::2], expected)
+                    np.testing.assert_array_equal(box[0, 1 - axis :: 2], [128, 256])
 
 
 if __name__ == "__main__":

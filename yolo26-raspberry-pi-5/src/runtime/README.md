@@ -110,6 +110,8 @@ Concurrent inference requires one instance per caller. A caller must not destroy
 an instance while a call is using it. `api->destroy(runtime)` releases the
 complete instance.
 
-`y26_native_preprocess_image_no_resize` accepts images whose longer side
-already matches the model resolution. It normalizes pixels, separates color
-channels, and pads the shorter side, but deliberately does not resize.
+`y26_native_preprocess_image` uses the runtime's workers to resize RGB, BGR
+or BGRX frames, center them with padding and normalize the pixels into the
+input tensor. It skips resizing when the longer side already matches the model.
+For those frames, `y26_native_preprocess_image_no_resize` also works without
+a runtime handle.

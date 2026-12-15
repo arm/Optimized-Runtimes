@@ -141,9 +141,9 @@ wheel=./arm_yolo26n-0.2.0-py3-none-manylinux_2_41_aarch64.whl
 .venv-runtime/bin/python -m pip install "$wheel"
 ```
 
-This installs NumPy for tensor inference. For image detection with
-`Yolo26Detector`, use the same wheel if your environment already provides
-`cv2`. In a fresh environment, install the image extra to get headless OpenCV.
+The wheel installs NumPy and supports both tensor inference and image detection.
+If you need OpenCV for video decoding or drawing overlays, install the
+`images` extra.
 
 ```sh
 .venv-runtime/bin/python -m pip install "${wheel}[images]"

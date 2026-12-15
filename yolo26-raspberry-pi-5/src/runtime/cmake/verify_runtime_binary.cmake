@@ -62,6 +62,7 @@ endforeach()
 set(expected_exports
   arm_yolo26n_get_api
   y26_native_arena_bytes
+  y26_native_preprocess_image
   y26_native_preprocess_image_no_resize)
 # Compare symbol names independently of nm output and declaration order.
 list(SORT actual_exports)

@@ -197,6 +197,45 @@ int main(void) {
   float* expected = malloc(required_output_bytes);
   unsigned char* shared = malloc(shared_bytes + 1);
   if (expected == NULL || shared == NULL) fail("could not allocate test buffers");
+
+  // OpenCV INTER_LINEAR rounds these horizontal and vertical ramps differently
+  // at the center. A single final rounding would give red = 1 instead of 0.
+  const uint8_t ramp[] = {0, 0, 2, 1, 0, 2, 0, 1, 2, 1, 1, 2};
+  const size_t plane = resolution * resolution;
+  const size_t center = (resolution / 2) * resolution + resolution / 2;
+  if (y26_native_preprocess_image(runtime, ramp, sizeof(ramp), 2, 2, 6, Y26_NATIVE_RGB, input,
+                                  required_input_bytes) != ARM_RUNTIME_OK ||
+      input[center] != 0.0f || input[plane + center] != 1.0f / 255 ||
+      input[2 * plane + center] != 2.0f / 255) {
+    fail("incorrect bilinear rounding");
+  }
+
+  // The standalone entry point still accepts a row matching the model width.
+  memset(shared, 255, 3 * resolution);
+  if (y26_native_preprocess_image_no_resize(shared, 3 * resolution, 1, resolution, 3 * resolution,
+                                            Y26_NATIVE_RGB, input,
+                                            required_input_bytes) != ARM_RUNTIME_OK ||
+      input[0] != 114.0f / 255 || input[((resolution - 1) / 2) * resolution] != 1.0f) {
+    fail("incorrect standalone row padding");
+  }
+
+  // Exercise image admission without Python's layout and buffer checks.
+  const uint8_t pixel[] = {0, 0, 255};
+  if (y26_native_preprocess_image(runtime, pixel, sizeof(pixel), 1, 1, 3, Y26_NATIVE_BGR, input,
+                                  required_input_bytes) != ARM_RUNTIME_OK ||
+      input[0] != 1.0f || input[resolution * resolution] != 0.0f) {
+    fail("could not resize a single BGR pixel");
+  }
+  if (y26_native_preprocess_image(runtime, pixel, 2, 1, 1, 3, Y26_NATIVE_BGR, input,
+                                  required_input_bytes) != ARM_RUNTIME_INVALID_ARGUMENT ||
+      y26_native_preprocess_image(runtime, (const uint8_t*)input, 3, 1, 1, 3, Y26_NATIVE_BGR, input,
+                                  required_input_bytes) != ARM_RUNTIME_INVALID_ARGUMENT ||
+      y26_native_preprocess_image(runtime, pixel, 3, 1, 1, 3, Y26_NATIVE_BGR, input,
+                                  required_input_bytes - 1) != ARM_RUNTIME_INVALID_ARGUMENT ||
+      y26_native_preprocess_image_no_resize(pixel, 3, 1, 1, 3, Y26_NATIVE_BGR, input,
+                                            required_input_bytes) != ARM_RUNTIME_INVALID_ARGUMENT) {
+    fail("invalid image preprocessing arguments were accepted");
+  }
   for (size_t i = 0; i < required_input_bytes / sizeof(float); ++i)
     input[i] = (float)(i % 257) / 256.0f;
 

@@ -8,9 +8,9 @@ converter="dist/packages/arm_yolo26n_converter-$version-py3-none-any.whl"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-python3 -m venv "$work/tensor"
-"$work/tensor/bin/python" -m pip install -c requirements.in "$wheel" "$converter"
-"$work/tensor/bin/python" -I - "$model" <<'PY'
+python3 -m venv "$work/venv"
+"$work/venv/bin/python" -m pip install -c requirements.in "$wheel" "$converter"
+"$work/venv/bin/python" -I - "$model" <<'PY'
 import hashlib
 import sys
 from importlib.metadata import distribution
@@ -19,7 +19,7 @@ from pathlib import Path
 
 import arm_yolo26n
 import numpy as np
-from arm_yolo26n import Yolo26nTensorSession
+from arm_yolo26n import Yolo26Detector, Yolo26nTensorSession
 from converter import export_model, write_export
 
 package = Path(arm_yolo26n.__file__).parent
@@ -40,16 +40,6 @@ with Yolo26nTensorSession(model=sys.argv[1]) as session:
     assert bundled.samefile(session._native._library._name)
     prediction = session.execute(np.zeros(session.input_shape, dtype=np.float32))
     assert prediction.shape == session.output_shape and np.isfinite(prediction).all()
-PY
-
-python3 -m venv "$work/images"
-"$work/images/bin/python" -m pip install -c requirements.in "${wheel}[images]"
-"$work/images/bin/python" -I - "$model" <<'PY'
-import sys
-
-import numpy as np
-from arm_yolo26n import Yolo26Detector
-
 with Yolo26Detector(model=sys.argv[1]) as detector:
     detector.detect(np.zeros((240, 300, 3), dtype=np.uint8), pixel_format="BGR")
 PY

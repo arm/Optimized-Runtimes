@@ -186,7 +186,7 @@ jobs:
 
           ~~~sh
           python3 -m venv .venv
-          .venv/bin/python -m pip install "./arm_yolo26n-$RELEASE_VERSION-py3-none-manylinux_2_41_aarch64.whl[images]"
+          .venv/bin/python -m pip install "./arm_yolo26n-$RELEASE_VERSION-py3-none-manylinux_2_41_aarch64.whl"
           sha256sum --check arm-yolo26n-model-$RELEASE_VERSION-640.tar.gz.sha256 &&
             mkdir yolo26n-640 &&
             tar -xzf arm-yolo26n-model-$RELEASE_VERSION-640.tar.gz -C yolo26n-640 &&
@@ -209,8 +209,8 @@ jobs:
 
           The native archive no longer includes the Python-only runtime wheel.
           Install the bundled wheel or `python3-arm-yolo26n` and omit `runtime=`
-          to use the installed library. For image detection, install the `images`
-          extra if your environment does not already provide OpenCV.
+          to use the installed library. Image detection now needs only NumPy.
+          Install the `images` extra for OpenCV video decoding and drawing overlays.
           EOF
           fi
           gh release create "$RELEASE_TAG" build/release/input/* \
