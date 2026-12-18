@@ -9,6 +9,6 @@ gcovr==8.9
 import-linter==2.15
 mypy==2.4.0
 pytest==9.1.1
-PyYAML==6.0.3
+PyYAML==6.0.5
 ruff==0.17.7
 vulture==2.16
