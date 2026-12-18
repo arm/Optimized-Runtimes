@@ -31,9 +31,13 @@ four CPU workers. Most intermediate tensors are FP16.
 
 ## Building
 
-From the `yolo26-raspberry-pi-5/` runtime directory, run:
+From `yolo26-raspberry-pi-5/` on 64-bit Raspberry Pi OS Trixie, install the
+build prerequisites and compile the runtime.
 
 ```sh
+sudo apt update
+sudo apt install --yes --no-install-recommends \
+  build-essential ca-certificates cmake curl git patch python3 python3-venv tar gzip
 make runtime
 ```
 

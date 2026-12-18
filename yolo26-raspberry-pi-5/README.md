@@ -45,7 +45,7 @@ Runtime measurement and host context.
 
 ### Prerequisites
 
-On Raspberry Pi OS Trixie, install the required packages:
+On 64-bit Raspberry Pi OS Trixie, install the required packages:
 
 ```bash
 sudo apt update
@@ -95,106 +95,55 @@ for configuration options.
 
 ## Usage
 
-### Acquiring a runtime
-
-A prebuilt runtime library is available from this repository's releases. The
-example and benchmark targets download the release matching the checked-out
-project version when no runtime exists under `dist/runtime/`.
-
-To build the runtime from source, install the native build prerequisites:
-
-```bash
-sudo apt update
-sudo apt install --yes --no-install-recommends \
-  build-essential \
-  ca-certificates \
-  cmake \
-  curl \
-  git \
-  patch \
-  python3 \
-  python3-venv \
-  tar \
-  gzip
-```
-
-Then run:
-
-```bash
-make runtime
-```
-
-The resulting runtime is installed under `dist/runtime/`, where the examples
-and benchmark consume it automatically.
-
 ### Installing the Python API
 
-The manylinux wheel bundles the native library for Raspberry Pi 5 running 64-bit
-Raspberry Pi OS Trixie and Python 3.13. Download the wheel from
-[GitHub Releases](https://github.com/arm/Optimized-Runtimes/releases) or find it
-in `dist/packages/` after `make release`. From the directory containing the
-wheel, install it in a virtual environment.
+Install the runtime and pretrained 640 × 640 model for your own Python scripts.
 
 ```sh
-python3 -m venv .venv-runtime
-wheel=./arm_yolo26n-0.2.0-py3-none-manylinux_2_41_aarch64.whl
-.venv-runtime/bin/python -m pip install "$wheel"
+make install-python
 ```
 
-The wheel installs NumPy and supports both tensor inference and image detection.
-If you need OpenCV for video decoding or drawing overlays, install the
-`images` extra.
+Use `model="dist/yolo26n-640"` in your script and run it with
+`.venv-runtime/bin/python my_script.py`. See the [Python guide](src/runtime/api/python/arm_yolo26n/README.md)
+for examples and installation without cloning the repository.
+
+### Installing the Debian packages
+
+For system Python on 64-bit Raspberry Pi OS Trixie, download these three
+`.deb` files from the same [release](https://github.com/arm/Optimized-Runtimes/releases)
+and install them from the download directory.
 
 ```sh
-.venv-runtime/bin/python -m pip install "${wheel}[images]"
+sudo apt install ./libarm-yolo26n1_*.deb ./python3-arm-yolo26n_*.deb \
+  ./arm-yolo26n-model_*.deb
 ```
 
-For system Python, [install the Debian packages](debian/README.md#install-the-packages)
-including `python3-arm-yolo26n`. For the converted YOLO26n model, also install
-`arm-yolo26n-model` and use `model="/usr/share/arm-yolo26n/"`. See the
-[Python API](src/runtime/api/python/arm_yolo26n/README.md) for inference examples.
+Use `model="/usr/share/arm-yolo26n/"` or omit the model package and pass
+your own converted model directory.
+
+For C or C++, install the matching `libarm-yolo26n-dev` package and use
+`pkg-config --cflags --libs arm-yolo26n`. See the [Debian build guide](debian/README.md)
+to build the packages yourself.
+
+### Acquiring a runtime
+
+The examples and benchmark download the matching release if the runtime is
+missing from `dist/runtime/`. You can also [build it from source](src/runtime/README.md#building).
 
 ### Acquiring a model
 
-If you installed the wheel and want the converted 640 × 640 YOLO26n model,
-download the model archive and its `.sha256` file from the same release.
-Verify and extract the converted weights and class names on the Pi.
-
-```sh
-archive=arm-yolo26n-model-0.2.0-640.tar.gz
-sha256sum --check "$archive.sha256" &&
-  mkdir yolo26n-640 &&
-  tar -xzf "$archive" -C yolo26n-640
-```
-
-Pass `model="yolo26n-640"` to the Python API.
-
-The examples and benchmark use a converted YOLO26n model. If the default model
-is absent, Make downloads the pinned version of Ultralytics' pretrained
-`yolo26n.pt` checkpoint and converts it automatically.
-
-The benchmark normally uses this checkpoint because its classes match the
-default COCO dataset. To use a compatible fine-tuned checkpoint with the video
-or camera examples, convert it first:
+The examples and benchmark download and convert the pretrained `yolo26n.pt`
+at 640 × 640 by default. To use your own checkpoint, pass it to `example-video`
+or `example-camera` and choose a new directory for the converted model.
 
 ```bash
-make model CHECKPOINT=/path/to/your-checkpoint.pt
+make example-video CHECKPOINT=/path/to/weights/best.pt MODEL=dist/models/my-model
 ```
 
-The default conversion uses 640x640 input and writes the model under
-`dist/models/`. Select another supported resolution with, for example:
-
-```bash
-make model CHECKPOINT=/path/to/your-checkpoint.pt RESOLUTION=320
-```
-
-To convert on another machine, see the [converter README](src/converter/README.md#python-api).
+See the [converter guide](src/converter/README.md) for other resolutions
+and conversion on another machine.
 
 ## Examples and benchmarks
-
-The examples use the [Python API](src/runtime/api/python/arm_yolo26n/README.md).
-Their Make targets prepare missing default runtime and model artifacts
-automatically.
 
 - [Object detection on prerecorded video](examples/video/README.md)
 - [Object detection on live video from a Raspberry Pi Camera](examples/picamera2/README.md)

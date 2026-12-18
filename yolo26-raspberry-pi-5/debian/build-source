@@ -25,7 +25,6 @@ for dependency in cpuinfo fxdiv pthreadpool xnnpack; do
     tar -xzOf "$archive" --wildcards --no-wildcards-match-slash '*/LICENSE' \
         | tr -s '[:space:]' '\n' | diff -u <(tr -s '[:space:]' '\n' < "$licence") -
 done
-(cd "$tree" && python3 debian/update_copyright.py vendor)
 
 # Use the initial packaging date so later Debian revisions reproduce the same orig tarball.
 epoch=$(dpkg-parsechangelog --count -1 -S Timestamp)

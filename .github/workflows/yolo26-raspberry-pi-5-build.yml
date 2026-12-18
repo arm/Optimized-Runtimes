@@ -35,6 +35,7 @@ jobs:
           rm -rf /var/lib/apt/lists/*
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Configure container workspace ownership
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -58,23 +59,15 @@ jobs:
         run: make test-native test-end-to-end release debian-model
       - name: Verify release packages and test the bundled wheel with the converted model
         working-directory: ${{ env.PROJECT_DIR }}
+        run: make test-release
+      - name: Check licences when dependency pins or the reviewed report change
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          bash tests/check_release_packages.sh build dist/packages > dist/packages/SHA256SUMS-build
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          model="$work/model"
-          mkdir "$model"
-          tar -xzf "dist/packages/arm-yolo26n-model-$(cat VERSION)-640.tar.gz" -C "$model"
-          (cd "$model" && sha256sum --check "$OLDPWD/debian/model/SHA256SUMS")
-          cmp "$model/copyright" debian/model/copyright
-          cmp "$model/AGPL-3.0" /usr/share/common-licenses/AGPL-3.0
-          dpkg-deb -x dist/packages/arm-yolo26n-model_*_all.deb "$work/deb"
-          for file in model.bin manifest.json; do
-            cmp "$model/$file" "$work/deb/usr/share/arm-yolo26n/$file"
-          done
-          { cat "$model/copyright"; echo; cat "$model/AGPL-3.0"; } |
-            cmp - "$work/deb/usr/share/doc/arm-yolo26n-model/copyright"
-          bash tests/check_release_wheels.sh "$model"
+          git diff --quiet HEAD^ HEAD -- src/runtime/cmake/dependency-archives.cmake debian/licensecheck.tsv && exit 0
+          apt-get update
+          apt-get install --yes --no-install-recommends licensecheck
+          make check-licenses
       - name: Retain main build packages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7
@@ -94,9 +87,7 @@ jobs:
           persist-credentials: false
       - name: Rebuild offline and test installed packages
         working-directory: yolo26-raspberry-pi-5
-        run: |
-          make debian-test
-          bash tests/check_release_packages.sh debian build/debian-test > build/debian-test/SHA256SUMS-runtime
+        run: make debian-test
       - name: Retain the tested Debian packages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7

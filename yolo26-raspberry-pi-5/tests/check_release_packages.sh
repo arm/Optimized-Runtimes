@@ -34,7 +34,7 @@ for deb in "${packages[@]}"; do
     test "$(dpkg-deb -W --showformat='${Package}_${Version}_${Architecture}.deb' "$deb")" = "$deb"
 done
 for archive in "${archives[@]}"; do
-    sha256sum "$archive" | diff -u "$archive.sha256" -
+    sha256sum "$archive" | diff -u "$archive.sha256" - >&2
     files+=("$archive" "$archive.sha256")
 done
 sha256sum "${packages[@]}" "${files[@]}"

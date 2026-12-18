@@ -96,4 +96,5 @@ if [[ -n "$output" ]]; then
     artifacts=(*.deb *.dsc *.tar.* *.changes *.buildinfo)
     cp "${artifacts[@]}" "$output/"
     sha256sum "${artifacts[@]}" > "$output/SHA256SUMS"
+    (cd source && bash tests/check_release_packages.sh debian ..) > "$output/SHA256SUMS-runtime"
 fi

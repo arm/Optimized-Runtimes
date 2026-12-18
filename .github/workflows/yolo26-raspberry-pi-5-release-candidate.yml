@@ -160,59 +160,13 @@ jobs:
           BUILD_RUN_URL: ${{ steps.find_runs.outputs.build_run_url }}
           BLACK_DUCK_RUN_URL: ${{ steps.find_runs.outputs.black_duck_run_url }}
         run: |
-          project="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_REVISION/$PROJECT_DIR"
-          cat > build/release/notes.md <<EOF
-          ## Raspberry Pi 5 release candidate
-
-          Qualification status: pending
-
-          Source commit: \`$RELEASE_REVISION\`
-
-          [Build and test run]($BUILD_RUN_URL)
-
-          [Black Duck run]($BLACK_DUCK_RUN_URL)
-
-          ### Installation
-
-          Download the attached [Debian packages]($project/debian/README.md#install-the-packages)
-          for the native library, development files, Python binding and converted model.
-          For a virtual environment, use the [bundled wheel]($project/README.md#installing-the-python-api)
-          and [model archive]($project/README.md#acquiring-a-model).
-
-          ### Raspberry Pi 5 qualification
-
-          In a clean directory with the attached files, run the bundled wheel
-          with the converted 640 × 640 model on 64-bit Trixie and Python 3.13.
-
-          ~~~sh
-          python3 -m venv .venv
-          .venv/bin/python -m pip install "./arm_yolo26n-$RELEASE_VERSION-py3-none-manylinux_2_41_aarch64.whl"
-          sha256sum --check arm-yolo26n-model-$RELEASE_VERSION-640.tar.gz.sha256 &&
-            mkdir yolo26n-640 &&
-            tar -xzf arm-yolo26n-model-$RELEASE_VERSION-640.tar.gz -C yolo26n-640 &&
-            .venv/bin/python -I - <<'PY'
-          import numpy as np
-          from arm_yolo26n import Yolo26Detector
-
-          with Yolo26Detector(model="yolo26n-640") as detector:
-              detector.detect(np.zeros((640, 640, 3), dtype=np.uint8), pixel_format="RGB")
-          PY
-          ~~~
-
-          This draft must not be published until the exact attached files have
-          completed Raspberry Pi 5 qualification and human review.
-          EOF
-          if [[ "$RELEASE_VERSION" == 0.2.0 ]]; then
-            cat >> build/release/notes.md <<'EOF'
-
-          ### Upgrading from 0.1
-
-          The native archive no longer includes the Python-only runtime wheel.
-          Install the bundled wheel or `python3-arm-yolo26n` and omit `runtime=`
-          to use the installed library. Image detection now needs only NumPy.
-          Install the `images` extra for OpenCV video decoding and drawing overlays.
-          EOF
-          fi
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          sed -e "s|@version@|$RELEASE_VERSION|g" \
+              -e "s|@commit@|$repo/commit/$RELEASE_REVISION|g" \
+              -e "s|@project@|$repo/blob/$RELEASE_REVISION/$PROJECT_DIR|g" \
+              -e "s|@build@|$BUILD_RUN_URL|g" \
+              -e "s|@black_duck@|$BLACK_DUCK_RUN_URL|g" \
+              "$PROJECT_DIR/release-notes-template.md" > build/release/notes.md
           gh release create "$RELEASE_TAG" build/release/input/* \
             --draft \
             --target "$RELEASE_REVISION" \

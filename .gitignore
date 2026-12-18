@@ -4,6 +4,7 @@
 **/results/
 **/runs/
 **/.venv/
+**/.venv-runtime/
 **/examples/*/output/
 **/benchmarks/ultralytics/output/
 **/benchmarks/reporting/output/

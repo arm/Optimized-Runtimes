@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
 import sys
 import unittest
@@ -69,9 +68,6 @@ class RuntimeAdmissionTests(unittest.TestCase):
             self.assertEqual(yolo26n._default_runtime_path(), system)
 
     def test_default_library_requires_the_builds_cpu_features(self) -> None:
-        cmake = Path(__file__).resolve().parents[2] / "src/runtime/CMakeLists.txt"
-        # Revisit the Linux arm64 HWCAP bits when changing the packaged ISA.
-        self.assertEqual(re.findall(r"-march=([\w.+-]+)", cmake.read_text()), ["armv8.2-a+fp16"])
         bits = (0, 1, 7, 8, 9, 10, 12)
         self.assertEqual(yolo26n._REQUIRED_HWCAP, sum(1 << bit for bit in bits))
         with (

@@ -14,10 +14,9 @@ the wheel's bundled library first, then the system-installed library. The
 package reads `model.bin` once, verifies the bytes against the manifest, and
 checks the model and tensor contract before creating the native handle.
 
-See [Installing the Python API](../../../../../README.md#installing-the-python-api)
-and [Acquiring a model](../../../../../README.md#acquiring-a-model). The examples
-use the extracted `yolo26n-640` directory. For the Debian model package, use
-`model="/usr/share/arm-yolo26n/"`.
+Install from the [checkout](../../../../../README.md#installing-the-python-api),
+[wheel](#install-from-a-release) or [Debian packages](../../../../../README.md#installing-the-debian-packages).
+For the Debian model, use `model="/usr/share/arm-yolo26n/"` in the examples below.
 
 ## Raw tensor execution
 
@@ -28,7 +27,7 @@ import numpy as np
 
 from arm_yolo26n import Yolo26nTensorSession
 
-with Yolo26nTensorSession(model="yolo26n-640") as session:
+with Yolo26nTensorSession(model="dist/yolo26n-640") as session:
     model_input = np.random.default_rng().random(session.input_shape, dtype=np.float32)
     raw_prediction = session.execute(model_input)
 ```
@@ -43,15 +42,15 @@ non-maximum suppression, and any required coordinate scaling, or use the
 
 ## Image detection
 
-Use `Yolo26Detector` when starting with an image. Here `frame_bgr` is a uint8
-NumPy array with shape `[height, width, 3]` and BGR channel order.
+Replace the blank frame with your own uint8 RGB image.
 
 ```python
-from arm_yolo26n import DetectorConfig, Yolo26Detector
+import numpy as np
+from arm_yolo26n import Yolo26Detector
 
-config = DetectorConfig(confidence=0.25, iou=0.45)
-with Yolo26Detector(model="yolo26n-640", config=config) as detector:
-    result = detector.detect(frame_bgr, pixel_format="BGR")
+frame = np.zeros((640, 640, 3), dtype=np.uint8)
+with Yolo26Detector(model="dist/yolo26n-640") as detector:
+    result = detector.detect(frame, pixel_format="RGB")
     for detection in result.detections:
         print(detection.class_name, detection.confidence, detection.box)
 ```
@@ -73,3 +72,20 @@ build can target different CPU features.
 See the [prerecorded-video example](../../../../../examples/video/README.md) for repeatable
 workload benchmarking and the [Picamera2 example](../../../../../examples/picamera2/README.md)
 for live camera integration.
+
+## Install from a release
+
+Put the runtime wheel, model archive and its `.sha256` file from the same
+[release](https://github.com/arm/Optimized-Runtimes/releases) in an empty directory.
+On 64-bit Raspberry Pi OS Trixie, run these commands there in an active
+[Python 3.13 virtual environment](https://docs.python.org/3.13/tutorial/venv.html#creating-virtual-environments).
+
+```sh
+python -m pip install ./arm_yolo26n-*.whl
+sha256sum --check arm-yolo26n-model-*.tar.gz.sha256 &&
+  mkdir -p dist/yolo26n-640 &&
+  tar -xzf arm-yolo26n-model-*.tar.gz -C dist/yolo26n-640
+```
+
+If you have a converted model, install just the wheel and pass the model
+directory as `model=`. The optional `images` extra adds OpenCV for video and overlays.

@@ -7,7 +7,6 @@ YOLO26N_LICENSE_FILE ?= $(CURDIR)/LICENSE
 	dh $@ --with python3 --buildsystem=cmake --sourcedirectory=src/runtime
 
 override_dh_auto_configure:
-	python3 debian/update_copyright.py "$(DEBIAN_INPUTS)"
 	dh_auto_configure -- -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
 		-DFETCHCONTENT_FULLY_DISCONNECTED=OFF -DYOLO26N_ARCHIVE_DIR="$(DEBIAN_INPUTS)" \
 		-DYOLO26N_LICENSE_FILE="$(YOLO26N_LICENSE_FILE)"
