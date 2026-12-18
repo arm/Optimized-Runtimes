@@ -9,14 +9,15 @@ description = "YOLO26n inference for Raspberry Pi 5"
 readme = "src/runtime/api/python/arm_yolo26n/README.md"
 requires-python = ">=3.13,<3.14"
 license = "Apache-2.0"
-dependencies = [
-  "numpy==2.5.5",
-  "opencv-python-headless==5.0.0.93",
-]
+dependencies = ["numpy>=2.2"]
+
+[project.optional-dependencies]
+images = ["opencv-python-headless==5.0.0.93"]
 
 [tool.setuptools]
 package-dir = {"" = "src/runtime/api/python"}
 packages = ["arm_yolo26n"]
+include-package-data = false
 
 [tool.setuptools.dynamic]
 version = {file = ["VERSION"]}

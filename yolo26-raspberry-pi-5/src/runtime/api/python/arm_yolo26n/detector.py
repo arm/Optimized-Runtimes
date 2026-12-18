@@ -8,9 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
 from types import TracebackType
-from typing import Literal, Protocol, Self, cast
+from typing import Literal, Self
 
-import cv2
 import numpy as np
 from numpy.typing import NDArray
 
@@ -28,33 +27,11 @@ __all__ = [
 
 PixelFormat = Literal["BGR", "RGB", "BGRX"]
 _BOX_COORDINATE_CHANNELS = 4
-_LETTERBOX_VALUE = 114
 _MAX_NMS_CANDIDATES = 30_000
 _CLASS_BOX_OFFSET = 7680
 type _FloatArray = NDArray[np.float32]
 type _IndexArray = NDArray[np.int64]
 type _Uint8Array = NDArray[np.uint8]
-
-
-class _TensorSession(Protocol):
-    input_shape: tuple[int, int, int, int]
-    output_shape: tuple[int, int, int]
-    class_names: tuple[str, ...]
-
-    @property
-    def closed(self) -> bool: ...
-
-    def execute(self, tensor: _FloatArray) -> _FloatArray: ...
-
-    def _prepare_image_without_resize(
-        self,
-        frame: _Uint8Array,
-        *,
-        pixel_format: str,
-        output: _FloatArray,
-    ) -> None: ...
-
-    def close(self) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,52 +99,18 @@ class Yolo26Detector:
     def __init__(
         self,
         *,
-        runtime: str | Path,
         model: str | Path,
+        runtime: str | Path | None = None,
         config: DetectorConfig | None = None,
     ) -> None:
         self.config = config or DetectorConfig()
-        self._session: _TensorSession = Yolo26nTensorSession(runtime=runtime, model=model)
+        self._session = Yolo26nTensorSession(runtime=runtime, model=model)
+        self._session._bind_preprocessing()
         self._lifecycle_lock = threading.Lock()
-        try:
-            class_names = tuple(self._session.class_names)
-            input_shape = tuple(self._session.input_shape)
-            output_shape = tuple(self._session.output_shape)
-            if (
-                len(input_shape) != 4
-                or input_shape[:2] != (1, 3)
-                or input_shape[2] <= 0
-                or input_shape[2] != input_shape[3]
-            ):
-                raise ValueError(
-                    f"detector requires a square [1, 3, S, S] input, got {input_shape}"
-                )
-            if (
-                len(output_shape) != 3
-                or output_shape[0] != 1
-                or output_shape[1] <= _BOX_COORDINATE_CHANNELS
-                or output_shape[2] <= 0
-            ):
-                raise ValueError(
-                    "detector requires output shape [1, 4 + classes, positions], "
-                    f"got {output_shape}"
-                )
-            output_class_count = output_shape[1] - _BOX_COORDINATE_CHANNELS
-            if len(class_names) != output_class_count or any(
-                not isinstance(name, str) or not name for name in class_names
-            ):
-                raise ValueError(
-                    "detector class names must be non-empty strings matching the "
-                    f"{output_class_count} output classes; got {len(class_names)}"
-                )
-        except BaseException:
-            self._session.close()
-            raise
-        self.class_names = class_names
-        self.input_shape = input_shape
-        self.output_shape = output_shape
-        self._input_hw = (input_shape[2], input_shape[3])
-        self._input_tensor = np.empty(input_shape, dtype=np.float32)
+        self.class_names = self._session.class_names
+        self.input_shape = self._session.input_shape
+        self.output_shape = self._session.output_shape
+        self._input_tensor = np.empty(self.input_shape, dtype=np.float32)
 
     @property
     def closed(self) -> bool:
@@ -187,7 +130,7 @@ class Yolo26Detector:
         longest side already matches the square model input take the native
         no-resize path: centered value-114 padding, channel conversion,
         HWC-to-CHW conversion, and FP32 normalization are fused into the reused
-        input tensor. Frames requiring interpolation use centered letterboxing.
+        input tensor. Other frames use bilinear resizing before padding.
         If provided, ``on_frame_consumed`` is called exactly once after the
         input tensor no longer refers to the source frame and before inference.
         """
@@ -200,13 +143,13 @@ class Yolo26Detector:
                 raise Yolo26nError("detector is closed")
 
             preprocess_started_at = perf_counter()
-            self._prepare_input(frame, source_shape, pixel_format)
+            self._session._letterbox_into(frame, self._input_tensor, pixel_format)
             preprocess_ms = (perf_counter() - preprocess_started_at) * 1000
             if on_frame_consumed is not None:
                 on_frame_consumed()
 
             inference_started_at = perf_counter()
-            raw = self._run_inference()
+            raw = self._session.execute(self._input_tensor)
             inference_ms = (perf_counter() - inference_started_at) * 1000
 
             postprocess_started_at = perf_counter()
@@ -244,33 +187,6 @@ class Yolo26Detector:
             raise ValueError("frame dimensions must be positive")
         return (int(frame.shape[0]), int(frame.shape[1]))
 
-    def _prepare_input(
-        self,
-        frame: _Uint8Array,
-        source_shape: tuple[int, int],
-        pixel_format: PixelFormat,
-    ) -> None:
-        if max(source_shape) == self._input_hw[0]:
-            self._session._prepare_image_without_resize(
-                frame,
-                pixel_format=pixel_format,
-                output=self._input_tensor,
-            )
-            return
-
-        three_channel_frame = frame[..., :3] if pixel_format == "BGRX" else frame
-        image = _letterbox(three_channel_frame, self._input_hw)
-        image_rgb = image[..., ::-1] if pixel_format in ("BGR", "BGRX") else image
-        np.copyto(
-            self._input_tensor[0],
-            image_rgb.transpose(2, 0, 1),
-            casting="unsafe",
-        )
-        np.divide(self._input_tensor, np.float32(255.0), out=self._input_tensor)
-
-    def _run_inference(self) -> _FloatArray:
-        return self._session.execute(self._input_tensor)
-
     def _postprocess(
         self,
         raw: _FloatArray,
@@ -283,7 +199,7 @@ class Yolo26Detector:
             max_detections=self.config.max_detections,
             multi_label=self.config.multi_label,
         )
-        _scale_boxes(processed[:, :4], self._input_hw, source_shape)
+        _scale_boxes(processed[:, :4], self.input_shape[2:], source_shape)
         detections = []
         for row in processed:
             class_id = int(row[5])
@@ -319,43 +235,6 @@ class Yolo26Detector:
         _traceback: TracebackType | None,
     ) -> None:
         self.close()
-
-
-def _letterbox(image: _Uint8Array, target_shape: tuple[int, int]) -> _Uint8Array:
-    """Resize without distortion, then center the image on a square canvas."""
-    source_height, source_width = image.shape[:2]
-    target_height, target_width = target_shape
-    scale = min(target_height / source_height, target_width / source_width)
-    resized_width = round(source_width * scale)
-    resized_height = round(source_height * scale)
-    if (source_width, source_height) != (resized_width, resized_height):
-        image = cast(
-            _Uint8Array,
-            cv2.resize(
-                image,
-                (resized_width, resized_height),
-                interpolation=cv2.INTER_LINEAR,
-            ),
-        )
-
-    horizontal_padding = (target_width - resized_width) / 2
-    vertical_padding = (target_height - resized_height) / 2
-    left = round(horizontal_padding - 0.1)
-    right = round(horizontal_padding + 0.1)
-    top = round(vertical_padding - 0.1)
-    bottom = round(vertical_padding + 0.1)
-    return cast(
-        _Uint8Array,
-        cv2.copyMakeBorder(
-            image,
-            top,
-            bottom,
-            left,
-            right,
-            cv2.BORDER_CONSTANT,
-            value=(_LETTERBOX_VALUE,) * 3,
-        ),
-    )
 
 
 def _xywh_to_xyxy(boxes: _FloatArray) -> _FloatArray:
@@ -460,10 +339,10 @@ def _scale_boxes(
     model_height, model_width = model_shape
     source_height, source_width = source_shape
     scale = min(model_height / source_height, model_width / source_width)
-    horizontal_padding = round((model_width - round(source_width * scale)) / 2 - 0.1)
-    vertical_padding = round((model_height - round(source_height * scale)) / 2 - 0.1)
-    boxes[:, (0, 2)] -= horizontal_padding
-    boxes[:, (1, 3)] -= vertical_padding
-    boxes /= np.float32(scale)
-    boxes[:, (0, 2)] = boxes[:, (0, 2)].clip(0, source_width)
-    boxes[:, (1, 3)] = boxes[:, (1, 3)].clip(0, source_height)
+    for axis, length, side in ((0, source_width, model_width), (1, source_height, model_height)):
+        scaled = round(length * scale)
+        coords = boxes[:, axis::2]
+        unpadded = coords - (side - max(1, scaled)) // 2
+        # A side that rounded to zero occupies one full pixel in the input.
+        unpadded /= np.float32(scale if scaled else 1 / length)
+        unpadded.clip(0, length, out=coords)

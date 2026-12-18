@@ -19,6 +19,18 @@ enum {
 };
 
 /*
+ * Resize a packed RGB, BGR or BGRX image to fit the model while preserving
+ * its aspect ratio. Center it with value-114 padding and write planar RGB
+ * floats in [0, 1]. The output must match the model input byte count.
+ * Rows may have trailing padding. Input and output must not overlap.
+ * This call uses the runtime's worker pool and requires exclusive access.
+ */
+ARM_RUNTIME_API arm_runtime_status y26_native_preprocess_image(
+    arm_runtime* runtime, const uint8_t* image, size_t image_bytes, size_t height, size_t width,
+    size_t row_stride_bytes, y26_native_pixel_format pixel_format, float* output,
+    size_t output_bytes);
+
+/*
  * Convert an RGB, BGR, or BGRX image to the runtime's planar float input.
  * The exact output byte count selects one supported square model resolution;
  * the image must have one side equal to it and neither side may exceed it. The

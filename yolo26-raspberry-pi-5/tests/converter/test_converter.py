@@ -121,6 +121,33 @@ class ConverterCommandTests(unittest.TestCase):
         self.assertEqual(model["output_shape"], [1, 84, 2100])
         self.assertEqual(len(model["class_names"]), 80)
 
+    def test_silu_inplace_flag_does_not_change_exported_weights(self) -> None:
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "out-of-place.pt"
+            output = Path(directory) / "export"
+
+            def disable_inplace(payload: bytes) -> bytes:
+                # The first inplace attribute belongs to the shared SiLU activation.
+                return _replace_pickled_attribute(
+                    payload, "inplace", "NEWTRUE", None, pickle.NEWFALSE
+                )
+
+            _rewrite_checkpoint(source, _replace_data_pickle(disable_inplace))
+            completed = run_module(
+                "converter.export_yolo26n",
+                "--checkpoint",
+                source,
+                "--resolution",
+                320,
+                "--output-dir",
+                output,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(
+                (exported_model(320) / "model.bin").read_bytes(),
+                (output / "model.bin").read_bytes(),
+            )
+
     def test_every_documented_resolution_exports_its_public_shapes(self) -> None:
         for resolution in (320, 480, 640, 800, 960, 1280):
             with self.subTest(resolution=resolution):

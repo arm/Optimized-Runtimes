@@ -44,18 +44,17 @@ make example-video
 
 ### Using your own video and model
 
-The video must contain at least 200 decodable frames. Convert your model as
-described in [Acquiring a model](../../README.md#acquiring-a-model), then run:
+The video must contain at least 200 decodable frames.
 
 ```bash
 make example-video VIDEO=/path/to/video.mp4
 ```
 
-To use a converted model outside the default `dist/models/` location, set
-`MODEL` explicitly:
+You can also [use your own checkpoint](../../README.md#acquiring-a-model).
+For an existing export, leave `CHECKPOINT` empty to skip the default download.
 
 ```bash
 make example-video \
   VIDEO=/path/to/video.mp4 \
-  MODEL=/path/to/converted-model
+  MODEL=/path/to/converted-model CHECKPOINT=""
 ```

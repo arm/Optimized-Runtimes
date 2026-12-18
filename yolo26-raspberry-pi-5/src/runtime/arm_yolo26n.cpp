@@ -14,6 +14,7 @@
 #include "fixed_graph.h"
 #include "fixed_schedule.h"
 #include "model_store.h"
+#include "preprocess.h"
 
 namespace {
 
@@ -174,6 +175,18 @@ extern "C" const arm_runtime_api* arm_yolo26n_get_api(void) {
   static constexpr arm_runtime_api api{Create,        StatusMessage, GetInputInfo,
                                        GetOutputInfo, Execute,       Destroy};
   return &api;
+}
+
+extern "C" arm_runtime_status y26_native_preprocess_image(arm_runtime* handle, const uint8_t* image,
+                                                          size_t image_bytes, size_t height,
+                                                          size_t width, size_t row_stride_bytes,
+                                                          y26_native_pixel_format format,
+                                                          float* output, size_t output_bytes) {
+  auto* runtime = reinterpret_cast<Runtime*>(handle);
+  if (!runtime || output_bytes != runtime->schedule.input_bytes)
+    return ARM_RUNTIME_INVALID_ARGUMENT;
+  return PreprocessImage(runtime->threadpool, image, image_bytes, height, width, row_stride_bytes,
+                         format, output, output_bytes);
 }
 
 extern "C" size_t y26_native_arena_bytes(const arm_runtime* handle) {

@@ -1,0 +1,29 @@
+#!/bin/bash
+# Build the Debian package and archive from the same verified model files.
+set -euo pipefail
+umask 022
+
+model=$1
+output=$2
+upstream=$(cat VERSION)
+version=$(dpkg-parsechangelog -l debian/model/changelog -SVersion)
+[[ ${version%-*} == "$upstream" ]] || { echo 'Model changelog disagrees with VERSION' >&2; exit 1; }
+
+mkdir -p "$output"
+work=$(mktemp -d --tmpdir="$output" .model.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/source"
+cp -R debian/model "$work/source/debian"
+install -m 644 "$model/model.bin" "$model/manifest.json" "$work/source/"
+(
+    cd "$work/source"
+    sha256sum --check debian/SHA256SUMS
+    dpkg-buildpackage --build=all --no-sign
+)
+
+archive="arm-yolo26n-model-$upstream-640.tar.gz"
+install -m 644 debian/model/copyright /usr/share/common-licenses/AGPL-3.0 "$work/source/"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "$work/$archive" \
+    -C "$work/source" model.bin manifest.json copyright AGPL-3.0
+(cd "$work" && sha256sum "$archive" > "$archive.sha256")
+mv "$work/arm-yolo26n-model_${version}_all.deb" "$work/$archive" "$work/$archive.sha256" "$output/"

@@ -1,30 +1,38 @@
 # YOLO26n model converter
 
-The converter turns a compatible YOLO26n PyTorch checkpoint into the
-`model.bin` and `manifest.json` files consumed by the native runtime. It uses
-the Python 3.13 standard library and does not import Torch or Ultralytics.
+Use Python 3.13 and the PyTorch checkpoint from your YOLO26n training run,
+typically `weights/best.pt`.
 
-Export and validate a checkpoint from the `yolo26-raspberry-pi-5/` runtime
-directory:
+From `yolo26-raspberry-pi-5/`, run the converter with a new output directory.
 
 ```sh
-make model RESOLUTION=640 CHECKPOINT=/absolute/yolo26n.pt
-make model-check RESOLUTION=640 CHECKPOINT=/absolute/yolo26n.pt
+make model CHECKPOINT=/path/to/weights/best.pt MODEL=dist/models/my-model
 ```
 
-Supported resolutions are 320, 480, 640, 800, 960, and 1280. Each converted
-model has one static input resolution. The same native runtime library can
-execute models at any supported resolution.
+The default input size is 640 × 640. To change it, set `RESOLUTION` to
+320, 480, 800, 960 or 1280.
 
-## Conversion pipeline
+Copy the directory containing `model.bin` and `manifest.json` to the Pi if
+needed. Pass its path as `model=` to the [Python API](../runtime/api/python/arm_yolo26n/README.md).
 
-1. `checkpoint_decoder` reads the supported Torch archive without importing
-   executable model code.
-2. `model_validation` validates the model type, operator topology, routing,
-   tensor inventory, class labels, and detection-head geometry required by the
-   fixed runtime.
-3. `weight_lowering` folds BatchNorm, converts convolution layouts, and
-   creates the split projections used by the runtime.
-4. `model_format` serializes the named weight slots, resolution, and class
-   metadata to `model.bin`.
-5. `export_yolo26n` publishes `model.bin` and `manifest.json` together.
+## Python API
+
+To convert on another machine, download the converter wheel from
+[Releases](https://github.com/arm/Optimized-Runtimes/releases) and install it
+from the download directory.
+
+```sh
+python3.13 -m venv .venv-converter
+.venv-converter/bin/python -m pip install ./arm_yolo26n_converter-*.whl
+```
+
+Run this example with `.venv-converter/bin/python` to create the same files.
+
+```python
+from pathlib import Path
+
+from converter import export_model, write_export
+
+model = export_model(Path("/path/to/weights/best.pt"), resolution=640)
+write_export(Path("dist/models/my-model"), model)
+```

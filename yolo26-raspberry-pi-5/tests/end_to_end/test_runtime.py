@@ -1,7 +1,7 @@
 """End-to-end public runtime and detector behavior on Linux AArch64.
 
 These tests require `YOLO26N_E2E_RUNTIME` and `YOLO26N_E2E_MODELS`. They exercise the runtime,
-NumPy, OpenCV, and repository Python code. No local component is replaced.
+NumPy, and repository Python code. No local component is replaced.
 """
 
 from __future__ import annotations
@@ -28,6 +28,26 @@ def _models_by_resolution() -> dict[int, Path]:
         read_json(model / "manifest.json")["model"]["input_shape"][2]: model
         for model in configured_models()
     }
+
+
+def _reference_input(rgb: np.ndarray, resolution: int) -> np.ndarray:
+    """Reference bilinear sampling at pixel centers, independent of OpenCV versions."""
+    height, width = rgb.shape[:2]
+    scale = resolution / max(height, width)
+    width, height = round(width * scale), round(height * scale)
+    left, top = (resolution - width) // 2, (resolution - height) // 2
+    canvas = np.full((resolution, resolution, 3), 114, dtype=np.float32)
+    pixels = rgb.astype(np.float32)
+    for axis, size in enumerate((height, width)):
+        length = pixels.shape[axis]
+        coord = ((np.arange(size) + 0.5) * length / size - 0.5).clip(0, length - 1)
+        lo = coord.astype(np.intp)
+        weight = (coord - lo).reshape((-1, 1, 1) if axis == 0 else (1, -1, 1))
+        first = pixels.take(lo, axis=axis)
+        second = pixels.take(np.minimum(lo + 1, length - 1), axis=axis)
+        pixels = first + weight * (second - first)
+    canvas[top : top + height, left : left + width] = pixels
+    return canvas.transpose(2, 0, 1) / 255
 
 
 class TensorSessionBehaviorTests(unittest.TestCase):
@@ -109,8 +129,12 @@ class DetectorBehaviorTests(unittest.TestCase):
             rng = np.random.default_rng(7)
             shapes = (
                 (resolution * 3 // 4, resolution),  # Vertical padding.
+                (resolution, resolution - 1),  # Only the rightmost column needs padding.
                 (resolution, resolution - 13),  # Horizontal padding and odd width.
-                (resolution * 2 // 3 + 1, resolution - 13),  # Resize and odd dimensions.
+                (resolution * 2 // 3 + 1, resolution - 13),  # Upscale.
+                (resolution + 37, resolution - 9),  # Downscale a portrait frame.
+                (resolution * 3 // 2, resolution * 2),  # Halve both dimensions.
+                (resolution * 9 // 4, resolution * 3),  # Reduce both dimensions by three.
             )
             for height, width in shapes:
                 with self.subTest(shape=(height, width)):
@@ -120,13 +144,20 @@ class DetectorBehaviorTests(unittest.TestCase):
                     storage[:, :width, :3] = bgr
                     bgrx = storage[:, :width]
 
-                    bgr_result = detector.detect(bgr, pixel_format="BGR")
-                    rgb_result = detector.detect(rgb, pixel_format="RGB")
-                    bgrx_result = detector.detect(bgrx, pixel_format="BGRX")
-
-                    self.assertEqual(bgr_result.source_shape, bgr.shape[:2])
-                    self.assertEqual(bgr_result.detections, rgb_result.detections)
-                    self.assertEqual(bgr_result.detections, bgrx_result.detections)
+                    expected = _reference_input(rgb, resolution)
+                    # Fixed-point interpolation rounds to a byte before normalization.
+                    tolerance = 1e-7 if max(height, width) == resolution else 1 / 255
+                    outputs = []
+                    for fmt, frame in (("BGR", bgr), ("RGB", rgb), ("BGRX", bgrx)):
+                        detector._input_tensor.fill(-1)  # Expose any unwritten padding.
+                        result = detector.detect(frame, pixel_format=fmt)
+                        self.assertEqual(result.source_shape, bgr.shape[:2])
+                        np.testing.assert_allclose(
+                            detector._input_tensor[0], expected, rtol=0, atol=tolerance, err_msg=fmt
+                        )
+                        outputs.append(result.detections)
+                    self.assertEqual(outputs[0], outputs[1])
+                    self.assertEqual(outputs[0], outputs[2])
 
     def test_detector_applies_thresholds_and_reports_source_coordinates(self) -> None:
         """Check the public filtering contract; COCO validation measures accuracy."""

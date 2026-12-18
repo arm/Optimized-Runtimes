@@ -14,11 +14,21 @@ VERSION := $(strip $(file <$(ROOT)/VERSION))
 DEFAULT_CHECKPOINT := $(ROOT)/downloads/checkpoints/yolo26n.pt
 CHECKPOINT ?= $(DEFAULT_CHECKPOINT)
 CHECKPOINT_URL := https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.pt
-CHECKPOINT_SHA256 := 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
+override PRETRAINED_CHECKPOINT_SHA256 := 9b09cc8bf347f0fc8a5f7657480587f25db09b34bf33b0652110fb03a8ad4fef
+CHECKPOINT_SHA256 := $(PRETRAINED_CHECKPOINT_SHA256)
 RESOLUTION ?= 640
 DEFAULT_MODEL_ROOT := $(ROOT)/dist/models
 MODEL ?= $(DEFAULT_MODEL_ROOT)/yolo26n-$(RESOLUTION)
 MODEL_VALIDATION ?= $(ROOT)/dist/models/validation/yolo26n-$(RESOLUTION).json
+# GNU Make splits targets and prerequisites on unescaped spaces.
+empty :=
+space := $(empty) $(empty)
+make_path = $(subst $(space),\ ,$(1))
+# Use one Make target for relative and absolute spellings of a model path.
+# abspath splits on spaces, so keep an explicit path with spaces intact.
+model_target = $(if $(findstring $(space),$(1)),$(call make_path,$(1)),$(abspath $(1)))
+model_dir := $(call model_target,$(MODEL))
+MODEL_FILES := $(model_dir)/manifest.json $(model_dir)/model.bin
 
 # Native runtime
 RUNTIME_BUILD ?= $(ROOT)/build/runtime
@@ -26,17 +36,24 @@ RUNTIME_DIST ?= $(ROOT)/dist/runtime
 DEFAULT_RUNTIME := $(RUNTIME_DIST)/lib/libarm-yolo26n.so.1
 RUNTIME ?= $(DEFAULT_RUNTIME)
 PACKAGE_DIST ?= $(ROOT)/dist/packages
-PYTHON_API_PACKAGE := $(PACKAGE_DIST)/arm_yolo26n-$(VERSION)-py3-none-any.whl
+NATIVE_API_WHEEL := arm_yolo26n-$(VERSION)-py3-none-manylinux_2_41_aarch64.whl
+NATIVE_API_PACKAGE := $(PACKAGE_DIST)/$(NATIVE_API_WHEEL)
 CONVERTER_PACKAGE := $(PACKAGE_DIST)/arm_yolo26n_converter-$(VERSION)-py3-none-any.whl
+DEBIAN_INPUTS ?= $(ROOT)/downloads/debian
+DEBIAN_OUTPUT ?= $(ROOT)/..
 RELEASE_PACKAGE := $(PACKAGE_DIST)/arm-yolo26n-$(VERSION)-rpi5-trixie-arm64.tar.gz
 RELEASE_DEVELOPMENT_PACKAGE := \
 	$(PACKAGE_DIST)/arm-yolo26n-$(VERSION)-rpi5-trixie-arm64-dev.tar.gz
 RUNTIME_RELEASE ?= yolo26-raspberry-pi-5-v$(VERSION)
 RUNTIME_ARCHIVE := $(notdir $(RELEASE_PACKAGE))
 RUNTIME_REPOSITORY := arm/Optimized-Runtimes
-RUNTIME_URL ?= https://github.com/$(RUNTIME_REPOSITORY)/releases/download/$(RUNTIME_RELEASE)/$(RUNTIME_ARCHIVE)
-RUNTIME_DOWNLOAD := $(ROOT)/downloads/runtime/$(RUNTIME_RELEASE)/$(RUNTIME_ARCHIVE)
+RELEASE_URL ?= https://github.com/$(RUNTIME_REPOSITORY)/releases/download/$(RUNTIME_RELEASE)
+RELEASE_CACHE := downloads/runtime/$(RUNTIME_RELEASE)
+RUNTIME_URL ?= $(RELEASE_URL)/$(RUNTIME_ARCHIVE)
+RUNTIME_DOWNLOAD := $(RELEASE_CACHE)/$(RUNTIME_ARCHIVE)
 RUNTIME_CHECKSUM := $(RUNTIME_DOWNLOAD).sha256
+PYTHON_WHEEL := $(RELEASE_CACHE)/$(NATIVE_API_WHEEL)
+MODEL_ARCHIVE := $(RELEASE_CACHE)/arm-yolo26n-model-$(VERSION)-640.tar.gz
 
 # Examples
 EXAMPLES_VENV ?= $(ROOT)/examples/.venv
@@ -79,7 +96,7 @@ test_model_path = $(if $(1),$$(realpath -ms -- "$(1)"))
 NATIVE_API_TEST_MODEL ?= $(YOLO26N_RUNTIME_API_TEST_MODEL)
 NATIVE_MODEL := $(if $(MODELS),$(firstword $(subst :, ,$(MODELS))),$(MODEL))/model.bin
 MODELS ?= $(ROOT)/dist/models/yolo26n-320:$(ROOT)/dist/models/yolo26n-480:$(ROOT)/dist/models/yolo26n-640:$(ROOT)/dist/models/yolo26n-800:$(ROOT)/dist/models/yolo26n-960:$(ROOT)/dist/models/yolo26n-1280
-MODEL_DIRECTORIES := $(subst :, ,$(MODELS))
+MODEL_DIRECTORIES := $(abspath $(subst :, ,$(MODELS)))
 MODEL_ARTIFACTS := $(foreach model,$(MODEL_DIRECTORIES),\
 	$(model)/manifest.json $(model)/model.bin)
 COVERAGE_ROOT ?= $(ROOT)/build/coverage
@@ -92,6 +109,9 @@ NATIVE_COVERAGE_REPORT := $(COVERAGE_ROOT)/native/coverage.xml
 help:
 	@printf '%s\n' \
 	  'YOLO26n Raspberry Pi 5 workflows:' \
+	  '' \
+	  '  make install-python' \
+	  '      Install the Python API in .venv-runtime and download the pretrained model.' \
 	  '' \
 	  'Build and conversion:' \
 	  '  make model [CHECKPOINT=/path/to/yolo26n.pt] RESOLUTION=640' \
@@ -109,6 +129,18 @@ help:
 	  '' \
 	  '  make release' \
 	  '      Build the runtime, converter, and Python API release packages.' \
+	  '  make test-release' \
+	  '      Verify the packages built by make release debian-model.' \
+	  '  make check-licenses' \
+	  '      Warn if dependency licences or copyright notices have changed.' \
+	  '  make debian-source' \
+	  '      Prepare a self-contained Debian source package.' \
+	  '  make debian' \
+	  '      Build native and Python Debian packages on arm64 Trixie.' \
+	  '  make debian-test' \
+	  '      Build, install and test the Debian packages offline using Docker.' \
+	  '  make debian-model [CHECKPOINT=/path/to/yolo26n.pt]' \
+	  '      Build the Debian package and archive for the converted 640-pixel model.' \
 	  '' \
 	  '  make clean' \
 	  '      Remove reproducible artifacts under build/ and dist/.' \
@@ -178,7 +210,7 @@ clean:
 
 # Checkpoint conversion
 .PHONY: model model-check
-model: $(MODEL)/manifest.json $(MODEL)/model.bin
+model: $(MODEL_FILES)
 	@printf 'Model ready: %s\n' "$(MODEL)"
 
 model-check: $(CHECKPOINT)
@@ -197,7 +229,7 @@ runtime-configure:
 # run CTest offline with whatever model is already available.
 ifneq ($(filter test-native test-end-to-end,$(MAKECMDGOALS)),)
 ifeq ($(NATIVE_API_TEST_MODEL),)
-runtime: $(NATIVE_MODEL)
+runtime: $(call model_target,$(NATIVE_MODEL))
 runtime: NATIVE_API_TEST_MODEL := $(NATIVE_MODEL)
 endif
 endif
@@ -210,13 +242,81 @@ runtime: runtime-configure
 	cmake --install "$(RUNTIME_BUILD)" --prefix "$(RUNTIME_DIST)" --component runtime
 
 # Release packaging
+# CMake owns the dependency revisions and verifies their hashes.
+.PHONY: _debian-inputs debian debian-source debian-test debian-model
+_debian-inputs:
+	install -d "$(DEBIAN_INPUTS)"
+	cmake -DYOLO26N_ARCHIVE_DIR="$(DEBIAN_INPUTS)" -P src/runtime/cmake/dependency-archives.cmake
+
+license_reports := $(patsubst src/runtime/licenses/%/LICENSE,build/licenses/%.tsv,\
+                     $(wildcard src/runtime/licenses/*/LICENSE))
+.PHONY: check-licenses
+check-licenses: $(license_reports)
+	@set -o pipefail; export LC_ALL=C; \
+	  awk -F'\t' '{sub("/.*", "", $$1); print}' OFS='\t' $^ | sort -u > build/licensecheck.tsv
+	@diff -u debian/licensecheck.tsv build/licensecheck.tsv || \
+	  { test $$? -eq 1 && echo '::warning::Dependency licences or notices changed. Review debian/copyright.'; }
+
+build/licenses/%.tsv: _debian-inputs
+	@mkdir -p "$(@D)"
+	@set -eo pipefail; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
+	  mkdir "$$work/$*"; \
+	  tar -xzf "$(DEBIAN_INPUTS)/$*.tar.gz" --strip-components=1 -C "$$work/$*"; \
+	  cd "$$work"; export LC_ALL=C; \
+	  licensecheck -r --machine --copyright --shortname-scheme=debian,spdx \
+	    --check=. --ignore='\.log$$' "$*" | sort > "$(ROOT)/$@"
+
+debian: _debian-inputs
+	DEBIAN_INPUTS="$(DEBIAN_INPUTS)" YOLO26N_LICENSE_FILE="$(ROOT)/../LICENSE" \
+	  dpkg-buildpackage --build=binary --no-sign
+
+debian-source: _debian-inputs
+	@set -o pipefail; git ls-files -z | debian/build-source "$(DEBIAN_INPUTS)" "$(DEBIAN_OUTPUT)"
+
+# Acquire dependencies in the image, then disable network access for the build and install.
+debian-test:
+	mkdir -p "$(ROOT)/build/debian-test"
+	@set -eu -o pipefail; image=$$(docker build --quiet --platform linux/arm64 \
+	  --file debian/tests/Dockerfile .); \
+	  git ls-files -z | docker run --rm -i --network none --platform linux/arm64 \
+	    --mount "type=bind,source=$(ROOT)/..,target=/checkout,readonly" \
+	    --mount "type=bind,source=$(ROOT)/build/debian-test,target=/output" \
+	    --workdir /checkout/yolo26-raspberry-pi-5 "$$image" \
+	    bash debian/tests/offline /opt/debian-inputs /output
+
+# The package always uses the 640-pixel export, even when other goals use MODEL.
+packaged_model := $(DEFAULT_MODEL_ROOT)/yolo26n-640
+ifneq ($(filter debian-model,$(MAKECMDGOALS)),)
+packaged_dir := $(call model_target,$(packaged_model))
+ifeq ($(model_dir),$(packaged_dir))
+ifneq ($(RESOLUTION),640)
+$(error $(packaged_model) is reserved for the 640-pixel export. Omit MODEL)
+endif
+endif
+
+# A converted model can be packaged offline without its original checkpoint.
+ifeq ($(wildcard $(packaged_dir)/.),)
+debian-model: $(packaged_dir)/model.bin
+$(packaged_dir)/model.bin $(packaged_dir)/manifest.json: | _pretrained-checkpoint
+else ifneq ($(origin CHECKPOINT),file)
+debian-model: _pretrained-checkpoint
+endif
+endif
+
+.PHONY: _pretrained-checkpoint
+_pretrained-checkpoint: $(call make_path,$(CHECKPOINT))
+	@printf '%s  %s\n' "$(PRETRAINED_CHECKPOINT_SHA256)" "$(CHECKPOINT)" | sha256sum --check
+
+debian-model:
+	debian/build-model "$(packaged_model)" "$(PACKAGE_DIST)"
+
 .PHONY: release
-release: runtime _release-converter _release-api
-	@# The runtime archive combines CMake's installed runtime with both wheels.
+release: runtime _release-converter _release-native-api
+	@# The runtime archive combines CMake's runtime and the converter wheel.
 	@# The development archive contains CMake's header and linker name. A staging
 	@# directory keeps those layouts separate and makes publication into
 	@# dist/packages atomic.
-	@staging="$$(mktemp -d --tmpdir="$(PACKAGE_DIST)" .release.XXXXXX)"; \
+	@set -eu; staging="$$(mktemp -d --tmpdir="$(PACKAGE_DIST)" .release.XXXXXX)"; \
 	  trap 'rm -rf -- "$$staging"' EXIT; \
 	  mkdir "$$staging/runtime" "$$staging/development"; \
 	  cmake --install "$(RUNTIME_BUILD)" --prefix "$$staging/runtime" \
@@ -224,7 +324,7 @@ release: runtime _release-converter _release-api
 	  cmake --install "$(RUNTIME_BUILD)" --prefix "$$staging/development" \
 	    --component development; \
 	  install --directory "$$staging/runtime/python"; \
-	  install --mode 0644 "$(PYTHON_API_PACKAGE)" "$(CONVERTER_PACKAGE)" \
+	  install --mode 0644 "$(CONVERTER_PACKAGE)" \
 	    "$$staging/runtime/python/"; \
 	  tar --create --gzip --file "$$staging/$(notdir $(RELEASE_PACKAGE))" \
 	    --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
@@ -258,15 +358,52 @@ _release-converter: _dev
 	  PIP_CONFIG_FILE=/dev/null "$(DEV_VENV)/bin/python" -m pip wheel \
 	    --no-deps --no-build-isolation --wheel-dir "$(PACKAGE_DIST)" "$$staging"
 
-.PHONY: _release-api
-_release-api: _dev
-	mkdir -p "$(PACKAGE_DIST)"
-	PIP_CONFIG_FILE=/dev/null "$(DEV_VENV)/bin/python" -m pip wheel \
-	  --no-deps --no-build-isolation --wheel-dir "$(PACKAGE_DIST)" .
+.PHONY: _release-native-api
+_release-native-api: runtime _dev
+	@# Package CMake's library; auditwheel checks Linux compatibility.
+	@set -eu; staging="$$(mktemp -d)"; \
+	  trap 'rm -rf -- "$$staging"' EXIT; \
+	  mkdir -p "$(PACKAGE_DIST)"; \
+	  ARM_YOLO26N_RUNTIME_DIR="$(RUNTIME_DIST)" PIP_CONFIG_FILE=/dev/null \
+	    "$(DEV_VENV)/bin/python" -m pip wheel --no-deps --no-build-isolation \
+	    --wheel-dir "$$staging/unrepaired" .; \
+	  PATH="$(DEV_VENV)/bin:$$PATH" "$(DEV_VENV)/bin/python" -m auditwheel repair --only-plat \
+	    --plat manylinux_2_41_aarch64 --wheel-dir "$(PACKAGE_DIST)" \
+	    "$$staging/unrepaired/arm_yolo26n-$(VERSION)-py3-none-linux_aarch64.whl"; \
+	  test -f "$(NATIVE_API_PACKAGE)"
+
+# Release downloads
+asset_url = $(RELEASE_URL)/$(@F)
+$(RUNTIME_DOWNLOAD): asset_url = $(RUNTIME_URL)
+$(RUNTIME_CHECKSUM): asset_url = $(RUNTIME_URL).sha256
+$(RUNTIME_DOWNLOAD) $(RUNTIME_CHECKSUM) $(PYTHON_WHEEL) $(MODEL_ARCHIVE) $(MODEL_ARCHIVE).sha256:
+	@mkdir -p "$(@D)"
+	@printf 'Downloading %s\n' "$(@F)"
+	@curl --fail --location --silent --show-error "$(asset_url)" --output "$@.tmp"
+	@mv "$@.tmp" "$@"
+
+# Keep the released model separate from custom conversions in dist/models/.
+.PHONY: install-python
+install-python: $(PYTHON_WHEEL) dist/yolo26n-640
+	@cd dist/yolo26n-640 && sha256sum --check "$(ROOT)/debian/model/SHA256SUMS"
+	@"$(PYTHON)" -m venv .venv-runtime
+	@.venv-runtime/bin/python -m pip install "$(PYTHON_WHEEL)"
+	@printf 'Python API ready:\n  .venv-runtime/bin/python my_script.py\n  model="dist/yolo26n-640"\n'
+
+# Keep the verified export. Let Make discard the archive even on failure.
+.INTERMEDIATE: $(MODEL_ARCHIVE) $(MODEL_ARCHIVE).sha256
+dist/yolo26n-640: $(MODEL_ARCHIVE) $(MODEL_ARCHIVE).sha256
+	@cd "$(RELEASE_CACHE)" && sha256sum --check "$(notdir $(MODEL_ARCHIVE)).sha256"
+	@mkdir -p dist
+	@set -eu; staging="$$(mktemp -d dist/.model.XXXXXX)"; \
+	  trap 'rm -rf -- "$$staging"' EXIT; \
+	  tar -xzf "$(MODEL_ARCHIVE)" -C "$$staging"; \
+	  (cd "$$staging" && sha256sum --quiet --check "$(ROOT)/debian/model/SHA256SUMS"); \
+	  mv -T "$$staging" "$@"
 
 # Examples
 .PHONY: examples example-video example-camera
-examples: $(RUNTIME) $(MODEL)/manifest.json $(MODEL)/model.bin \
+examples: $(RUNTIME) $(MODEL_FILES) \
     $(EXAMPLES_VENV)/pyvenv.cfg
 	@printf 'Examples ready:\n  runtime: %s\n  model: %s\n  environment: %s\n' \
 	  "$(RUNTIME)" "$(MODEL)" "$(EXAMPLES_VENV)"
@@ -290,19 +427,6 @@ $(DEFAULT_CHECKPOINT):
 # A source build and a release download establish the same runtime path. Attach
 # the download rules only when no usable source-built distribution is present.
 ifneq ($(shell test -f "$(DEFAULT_RUNTIME)" && printf present),present)
-# Release assets are downloaded anonymously from the public GitHub repository.
-$(RUNTIME_DOWNLOAD):
-	mkdir -p "$(@D)"
-	@printf 'Downloading runtime release asset: %s\n' "$(notdir $@)"
-	@curl --fail --location --silent --show-error "$(RUNTIME_URL)" --output "$@.tmp"
-	mv "$@.tmp" "$@"
-
-$(RUNTIME_CHECKSUM):
-	mkdir -p "$(@D)"
-	@printf 'Downloading runtime release asset: %s\n' "$(notdir $@)"
-	@curl --fail --location --silent --show-error "$(RUNTIME_URL).sha256" --output "$@.tmp"
-	mv "$@.tmp" "$@"
-
 $(DEFAULT_RUNTIME): $(RUNTIME_DOWNLOAD) $(RUNTIME_CHECKSUM)
 	@test ! -e "$(RUNTIME_DIST)" || { \
 	  printf 'runtime distribution is incomplete: %s\n' "$(RUNTIME_DIST)" >&2; exit 2; \
@@ -317,12 +441,13 @@ $(DEFAULT_RUNTIME): $(RUNTIME_DOWNLOAD) $(RUNTIME_CHECKSUM)
 endif
 
 # One converter invocation publishes these two model artifacts together.
-$(MODEL)/manifest.json $(MODEL)/model.bin &: $(CHECKPOINT)
+$(MODEL_FILES) &: $(call make_path,$(CHECKPOINT))
 	PYTHONPATH="$(ROOT)/src" "$(PYTHON)" -m converter.export_yolo26n \
 	  --checkpoint "$(CHECKPOINT)" --resolution "$(RESOLUTION)" --output-dir "$(MODEL)"
 
 # Build missing models whose default directory names identify their resolution.
-$(DEFAULT_MODEL_ROOT)/yolo26n-%/manifest.json $(DEFAULT_MODEL_ROOT)/yolo26n-%/model.bin &: $(CHECKPOINT)
+model_pattern := $(call model_target,$(DEFAULT_MODEL_ROOT))/yolo26n-%
+$(model_pattern)/manifest.json $(model_pattern)/model.bin &: $(call make_path,$(CHECKPOINT))
 	PYTHONPATH="$(ROOT)/src" "$(PYTHON)" -m converter.export_yolo26n \
 	  --checkpoint "$(CHECKPOINT)" --resolution "$*" --output-dir "$(@D)"
 
@@ -362,7 +487,7 @@ $(DATASET_CONFIG): benchmarks/ultralytics/download_dataset.sh
 	  "$(DATASET_REVISION)" "$(DATASET_DIR)"
 
 .PHONY: ultralytics-benchmark
-ultralytics-benchmark: $(RUNTIME) $(MODEL)/manifest.json $(MODEL)/model.bin \
+ultralytics-benchmark: $(RUNTIME) $(MODEL_FILES) \
     $(ULTRALYTICS_VENV)/pyvenv.cfg $(DATA_REQUIREMENT)
 	"$(PYTHON)" -m benchmarks.ultralytics.benchmark \
 	  --runtime "$(RUNTIME)" \
@@ -374,7 +499,7 @@ ultralytics-benchmark: $(RUNTIME) $(MODEL)/manifest.json $(MODEL)/model.bin \
 	  -- $(YOLO_ARGS)
 
 # Development checks
-.PHONY: _dev lint test-unit test-converter test-native test-end-to-end coverage
+.PHONY: _dev lint test-unit test-converter test-native test-end-to-end test-release coverage
 _dev: $(DEV_VENV)/pyvenv.cfg
 
 # pyvenv.cfg is created by venv itself, so it can mark a completed environment
@@ -433,6 +558,9 @@ test-end-to-end: _dev $(MODEL_ARTIFACTS) test-converter test-native
 	PYTHONPATH="$(TEST_PYTHONPATH)" \
 	  YOLO26N_E2E_RUNTIME="$(RUNTIME)" YOLO26N_E2E_MODELS="$(MODELS)" \
 	  "$(PYTHON)" -m pytest tests/end_to_end
+
+test-release:
+	bash tests/test_release.sh "$(PACKAGE_DIST)" "$(RUNTIME_DIST)"
 
 coverage: _dev $(CHECKPOINT) $(MODEL_ARTIFACTS)
 	@# Build the runtime with coverage instrumentation and discard stale counters.

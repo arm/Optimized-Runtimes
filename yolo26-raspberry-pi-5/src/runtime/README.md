@@ -31,9 +31,13 @@ four CPU workers. Most intermediate tensors are FP16.
 
 ## Building
 
-From the `yolo26-raspberry-pi-5/` runtime directory, run:
+From `yolo26-raspberry-pi-5/` on 64-bit Raspberry Pi OS Trixie, install the
+build prerequisites and compile the runtime.
 
 ```sh
+sudo apt update
+sudo apt install --yes --no-install-recommends \
+  build-essential ca-certificates cmake curl git patch python3 python3-venv tar gzip
 make runtime
 ```
 
@@ -110,6 +114,8 @@ Concurrent inference requires one instance per caller. A caller must not destroy
 an instance while a call is using it. `api->destroy(runtime)` releases the
 complete instance.
 
-`y26_native_preprocess_image_no_resize` accepts images whose longer side
-already matches the model resolution. It normalizes pixels, separates color
-channels, and pads the shorter side, but deliberately does not resize.
+`y26_native_preprocess_image` uses the runtime's workers to resize RGB, BGR
+or BGRX frames, center them with padding and normalize the pixels into the
+input tensor. It skips resizing when the longer side already matches the model.
+For those frames, `y26_native_preprocess_image_no_resize` also works without
+a runtime handle.
