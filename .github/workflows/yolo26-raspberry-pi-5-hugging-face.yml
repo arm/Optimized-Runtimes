@@ -34,7 +34,7 @@ jobs:
           install --mode 0644 LICENSE "$PROJECT_DIR/LICENSE"
 
       - name: Mirror the release to Hugging Face
-        uses: huggingface/hub-sync@fdffea8e04104d0bd4e3181c5feb3025f0433ff5 # v0.3.0
+        uses: huggingface/hub-sync@0a256d5f9129c1073dcd6ed93daf1a501cf98462 # v0.4.0
         with:
           github_repo_id: ${{ github.repository }}
           huggingface_repo_id: Arm/Arm-Runtime-for-YOLO26-on-Raspberry-Pi-5
