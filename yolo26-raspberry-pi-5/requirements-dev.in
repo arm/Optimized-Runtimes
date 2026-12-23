@@ -4,7 +4,7 @@
 -r requirements.in
 
 clang-format==23.1.5
-coverage==7.16.1
+coverage==7.18.0
 gcovr==8.9
 import-linter==2.15
 mypy==2.4.0
