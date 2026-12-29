@@ -10,5 +10,5 @@ import-linter==2.15
 mypy==2.5.0
 pytest==9.1.1
 PyYAML==6.0.5
-ruff==0.17.7
+ruff==0.17.8
 vulture==2.16
