@@ -3,7 +3,7 @@
 -r requirements-build.in
 -r requirements.in
 
-clang-format==23.1.5
+clang-format==23.1.8
 coverage==7.18.0
 gcovr==8.9
 import-linter==2.15
